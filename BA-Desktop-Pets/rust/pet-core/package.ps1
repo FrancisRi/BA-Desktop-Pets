@@ -47,8 +47,9 @@ try {
         Copy-Item -LiteralPath (Join-Path $root $document) -Destination $stage
         $readme = $readme.Replace("(../../$document)", "($document)")
     }
-    Copy-Item -LiteralPath (Join-Path $root 'licenses/GPL-3.0-only.txt') -Destination (Join-Path $stage 'licenses')
-    Copy-Item -LiteralPath (Join-Path $root 'licenses/NOTICE.txt') -Destination (Join-Path $stage 'licenses')
+    foreach ($notice in @('GPL-3.0-only.txt','GCC-GPL3.txt','GCC-runtime-exception.txt','NOTICE.txt')) {
+        Copy-Item -LiteralPath (Join-Path $root "licenses/$notice") -Destination (Join-Path $stage 'licenses')
+    }
     $docs = Join-Path $stage 'docs'
     New-Item -ItemType Directory -Path $docs | Out-Null
     Copy-Item -LiteralPath (Join-Path $root 'docs/LICENSE-SCOPE.md') -Destination $docs
