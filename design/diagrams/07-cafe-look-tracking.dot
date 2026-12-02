@@ -1,0 +1,31 @@
+digraph G {
+graph [rankdir=TB, bgcolor="transparent", pad=0.35, nodesep=0.45, ranksep=0.65, fontname="Microsoft YaHei", fontsize=18, splines=polyline];
+node [shape=box, style="rounded,filled", fillcolor="#eef8fc", color="#7cafc3", fontcolor="#183848", fontname="Microsoft YaHei", fontsize=14, margin="0.18,0.15", width=3.8];
+edge [color="#7093a3", fontcolor="#47697b", fontname="Microsoft YaHei", fontsize=12, arrowsize=0.65];
+entry [label="咖啡厅开启视线追踪\n当前可进行自行行为"];
+activity [label="持续输入达标，或关闭跟随与散步？",shape=diamond,fillcolor="#fff5d9"];
+eligible [label="无移动目标、拖拽、旋转、观赏及冷却？",shape=diamond,fillcolor="#fff5d9"];
+pointer [label="鼠标处于追踪工作区内？",shape=diamond,fillcolor="#fff5d9"];
+gaze [label="由眼高计算方向\n鼠标静止时复用参考偏移"];
+mode [label="选择追踪方式",shape=diamond,fillcolor="#fff5d9"];
+smooth [label="平滑追踪\n向目标逐步转身，保留待机动画"];
+threshold [label="角差达到 30°？",shape=diamond,fillcolor="#fff5d9"];
+turning [label="原地转身并用 Cafe_Walk 表现步态\n最大角速度 240°/s"];
+settle [label="转向完成，回到待机"];
+hold [label="保持或恢复待机\n角色落点保持固定"];
+entry -> activity [label=""];
+activity -> eligible [label="是"];
+activity -> hold [label="否"];
+eligible -> pointer [label="是"];
+eligible -> hold [label="否"];
+pointer -> gaze [label="是"];
+pointer -> hold [label="否"];
+gaze -> mode [label=""];
+mode -> smooth [label="平滑"];
+mode -> threshold [label="阈值"];
+threshold -> turning [label="是"];
+threshold -> hold [label="否"];
+turning -> settle [label="到达目标朝向"];
+settle -> entry [label="下一轮"];
+smooth -> entry [label="下一帧"];
+}

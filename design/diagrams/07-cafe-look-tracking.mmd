@@ -1,0 +1,28 @@
+%% BA Desktop Pets 2.0.0
+flowchart TB
+  entry["咖啡厅开启视线追踪<br/>当前可进行自行行为"]
+  activity{"持续输入达标，或关闭跟随与散步？"}
+  eligible{"无移动目标、拖拽、旋转、观赏及冷却？"}
+  pointer{"鼠标处于追踪工作区内？"}
+  gaze["由眼高计算方向<br/>鼠标静止时复用参考偏移"]
+  mode{"选择追踪方式"}
+  smooth["平滑追踪<br/>向目标逐步转身，保留待机动画"]
+  threshold{"角差达到 30°？"}
+  turning["原地转身并用 Cafe_Walk 表现步态<br/>最大角速度 240°/s"]
+  settle["转向完成，回到待机"]
+  hold["保持或恢复待机<br/>角色落点保持固定"]
+  entry --> activity
+  activity -->|"是"| eligible
+  activity -->|"否"| hold
+  eligible -->|"是"| pointer
+  eligible -->|"否"| hold
+  pointer -->|"是"| gaze
+  pointer -->|"否"| hold
+  gaze --> mode
+  mode -->|"平滑"| smooth
+  mode -->|"阈值"| threshold
+  threshold -->|"是"| turning
+  threshold -->|"否"| hold
+  turning -->|"到达目标朝向"| settle
+  settle -->|"下一轮"| entry
+  smooth -->|"下一帧"| entry

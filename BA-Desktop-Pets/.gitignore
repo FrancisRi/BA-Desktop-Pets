@@ -1,0 +1,10 @@
+/.tools/
+/artifacts/
+/build-rust-pet/
+/rust/pet-core/target/
+/winui/bin/
+/winui/obj/
+**/data/
+__pycache__/
+*.glb
+!/assets/Reisa.glb

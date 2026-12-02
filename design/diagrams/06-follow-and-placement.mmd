@@ -1,0 +1,36 @@
+%% BA Desktop Pets 2.0.0
+flowchart TB
+  entry["咖啡厅或战斗<br/>有行走能力且当前动作允许移动"]
+  following{"位置跟随开启？"}
+  pointer{"鼠标处于可跟随工作区？"}
+  range{"本体与鼠标间距超出设定区间？"}
+  target["向区间中点规划落点<br/>最近距离为 0 时仅靠近"]
+  wander["空闲散步或战斗短走<br/>检查完整路线及待机落点"]
+  route["投影到地面路线<br/>优先工作区、安全距离与角色避让"]
+  crossing{"战斗移动遇到可达的边界？"}
+  jump["按移动方向规划跳跃<br/>使用可见窗沿或跨屏路线"]
+  walk["按照透视地面速度移动<br/>缓存稳定跟随目标及避让方向"]
+  settle["抵达、会车受阻或当前目标失效<br/>停止移动或接续可用路线"]
+  rest["保持当前位置<br/>工作区外暂停跟随"]
+  manual["拖放使用待机包围盒<br/>左右及底边保留角色可见范围"]
+  lock["贴边旋转沿用旋转前的限位朝向<br/>松开仍保持落点"]
+  clip["裁切工作区外的动画部件<br/>底边保留至少 6 个逻辑像素"]
+  entry --> following
+  following -->|"是"| pointer
+  following -->|"否"| wander
+  pointer -->|"是"| range
+  pointer -->|"否"| rest
+  range -->|"启动或续行"| target
+  range -->|"区间内静止"| rest
+  target --> route
+  wander --> route
+  route --> crossing
+  crossing -->|"有 Jump 且落点可达"| jump
+  crossing -->|"无需翻越"| walk
+  jump -->|"落地继续"| walk
+  jump -->|"落地停止"| settle
+  walk --> settle
+  settle --> rest
+  manual --> clip
+  lock --> clip
+  walk --> clip

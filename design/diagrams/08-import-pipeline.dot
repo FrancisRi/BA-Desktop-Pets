@@ -1,0 +1,38 @@
+digraph G {
+graph [rankdir=TB, bgcolor="transparent", pad=0.35, nodesep=0.45, ranksep=0.65, fontname="Microsoft YaHei", fontsize=18, splines=polyline];
+node [shape=box, style="rounded,filled", fillcolor="#eef8fc", color="#7cafc3", fontcolor="#183848", fontname="Microsoft YaHei", fontsize=14, margin="0.18,0.15", width=3.8];
+edge [color="#7093a3", fontcolor="#47697b", fontname="Microsoft YaHei", fontsize=12, arrowsize=0.65];
+select [label="WinUI 发起批量导入\n通过 Windows 文件选择器选取 GLB"];
+worker [label="导入工作线程读取文件\n按批次逐个处理"];
+parse [label="Rust gltf 读取 GLB 2.0\n内嵌缓冲区和 PNG/JPEG 贴图"];
+valid [label="结构及模型数据可用？",shape=diamond,fillcolor="#fff5d9"];
+error [label="显示该文件的错误\n继续其他文件",fillcolor="#fff0ef",color="#cc8c89"];
+model [label="节点层级、Skin、Morph 与原始动画\nSTEP / LINEAR / CUBICSPLINE"];
+library [label="写入当前模型库\n同内容复用，同名不同内容另存"];
+record [label="更新角色记录与选择\n有空位时显示，最多 5 个角色"];
+catalog [label="动作名匹配\n关键词、别名、动画家族及编号"];
+cafe [label="咖啡厅\n待机可回退到战斗待机或首片段"];
+battle [label="战斗\n要求同姿态 Idle 与 Attack 配对"];
+formation [label="列队\n依模型的编队待机片段开放"];
+optional [label="可选动作缺失\n跳过对应技能、换弹或翻越"];
+metrics [label="测量模型\n本体宽度、眼高、待机轮廓和制动"];
+render [label="供帧线程采样和绘制\n动画姿势过渡、蒙皮、OpenGL 或软件"];
+select -> worker [label=""];
+worker -> parse [label=""];
+parse -> valid [label=""];
+valid -> error [label="失败"];
+valid -> model [label="通过"];
+model -> library [label=""];
+library -> record [label=""];
+record -> catalog [label=""];
+catalog -> cafe [label=""];
+catalog -> battle [label=""];
+catalog -> formation [label=""];
+catalog -> optional [label=""];
+model -> metrics [label=""];
+cafe -> render [label=""];
+battle -> render [label=""];
+formation -> render [label=""];
+optional -> render [label=""];
+metrics -> render [label=""];
+}

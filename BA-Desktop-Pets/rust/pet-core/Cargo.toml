@@ -1,0 +1,58 @@
+[package]
+name = "ba-desktop-pets-core"
+version = "2.0.0"
+license = "GPL-3.0-only"
+authors = ["FrancisRi"]
+description = "BA Desktop Pets native desktop companion"
+repository = "https://github.com/FrancisRi/BA-Desktop-Pets"
+edition = "2024"
+rust-version = "1.88"
+default-run = "ba-desktop-pets-core"
+
+[dependencies]
+glam = "=0.30.9"
+gltf = { version = "=1.4.1", default-features = false, features = ["extras", "import", "names", "utils", "KHR_materials_unlit", "KHR_texture_transform"] }
+png = "=0.18.1"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+
+[target.'cfg(windows)'.dependencies]
+base64 = "=0.13.1"
+glow = "=0.16.0"
+toml_edit = "=0.22.27"
+windows-numerics = "=0.3.1"
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_OpenGL",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Kernel",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Performance",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Controls",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

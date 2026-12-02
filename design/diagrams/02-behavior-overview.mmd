@@ -1,0 +1,40 @@
+%% BA Desktop Pets 2.0.0
+flowchart TB
+  start["启动或导入 GLB<br/>分析可用片段和动作能力"]
+  mode{"选择受支持的角色模式"}
+  cafe["咖啡厅<br/>待机、点击反应、散步与返程"]
+  battle["战斗<br/>待机、移动、翻越、攻击、换弹和指挥"]
+  formation["列队<br/>列队待机、提起及手动技能"]
+  input["桌面输入<br/>空闲时长、连续输入、鼠标与键盘"]
+  follow["位置跟随<br/>区间外启动，向区间中点移动"]
+  look["咖啡厅视线<br/>平滑跟踪或 30° 阈值转身"]
+  interaction["手动操作<br/>左键提放、右键或中键旋转、滚轮缩放"]
+  clicks["点击序列<br/>单击反应、双击技能、三击切换模式"]
+  inspection["观赏模式<br/>暂停自行移动、追踪与三击切换"]
+  pause["桌面暂停与快捷菜单<br/>桌面暂停时停止更新，翻越可继续"]
+  frame["绘制角色、气泡与提示<br/>透视投影、置顶与边缘裁切"]
+  roster["隐藏角色或退出<br/>隐藏最后一个角色后可由托盘恢复"]
+  start --> mode
+  mode -->|"咖啡厅"| cafe
+  mode -->|"战斗"| battle
+  mode -->|"列队"| formation
+  input --> cafe
+  input --> battle
+  input --> follow
+  input --> look
+  cafe -->|"有行走片段"| follow
+  battle -->|"有移动片段"| follow
+  cafe -->|"无移动目标"| look
+  interaction --> frame
+  interaction -->|"打开快捷菜单"| pause
+  clicks -->|"反应"| cafe
+  clicks -->|"指挥"| battle
+  clicks -->|"三击"| mode
+  inspection --> frame
+  pause -->|"恢复或允许继续的动作"| frame
+  cafe --> frame
+  battle --> frame
+  formation --> frame
+  follow --> frame
+  look --> frame
+  interaction -->|"菜单操作"| roster

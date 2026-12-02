@@ -1,0 +1,36 @@
+digraph G {
+graph [rankdir=TB, bgcolor="transparent", pad=0.35, nodesep=0.45, ranksep=0.65, fontname="Microsoft YaHei", fontsize=18, splines=polyline];
+node [shape=box, style="rounded,filled", fillcolor="#eef8fc", color="#7cafc3", fontcolor="#183848", fontname="Microsoft YaHei", fontsize=14, margin="0.18,0.15", width=3.8];
+edge [color="#7093a3", fontcolor="#47697b", fontname="Microsoft YaHei", fontsize=12, arrowsize=0.65];
+xml [label="behavior/*.bt.xml\n首次生成模板，每 500 ms 检查"];
+parse [label="查找主树并校验节点和动画片段",shape=diamond,fillcolor="#fff5d9"];
+error [label="保留上次有效规则\n写入对应 .error.txt",fillcolor="#fff0ef",color="#cc8c89"];
+rules [label="提取咖啡厅规则\n待机、提起、点击、散步、返程、视线"];
+pickup [label="IsDragging / LoopAnimation\n提起时选用配置片段或待机"];
+reaction [label="HasPendingClick / PlayAnimation\n待机或走动时响应点击"];
+pending [label="反应播放中再点击\n记录一次待处理反应"];
+home [label="ReturnHome\n无输入后恢复输入，且散步开启、跟随关闭"];
+wander [label="WalkRandom\n空闲达标且冷却结束后选择可达路线"];
+gaze [label="FaceCursor\n启用视线能力，由 Motion 检查输入"];
+idle [label="LoopAnimation\n咖啡厅纯待机以 0.75× 播放"];
+host [label="Motion / Playback\n依模式、动作与交互状态执行规则"];
+fallback [label="模型缺少可选片段\n模板省略对应分支或使用待机",shape=note,fillcolor="#f4f6f8"];
+xml -> parse [label=""];
+parse -> error [label="失败"];
+parse -> rules [label="有效"];
+rules -> pickup [label=""];
+rules -> reaction [label=""];
+rules -> home [label=""];
+rules -> wander [label=""];
+rules -> gaze [label=""];
+rules -> idle [label=""];
+reaction -> pending [label="播放中再点击"];
+pending -> reaction [label="当前反应完成"];
+fallback -> rules [label="能力映射",style=dashed,constraint=false];
+pickup -> host [label=""];
+reaction -> host [label=""];
+home -> host [label=""];
+wander -> host [label=""];
+gaze -> host [label=""];
+idle -> host [label=""];
+}

@@ -1,0 +1,1756 @@
+[
+  {
+    "key": "01-architecture",
+    "title": "代码框架与线程边界",
+    "description": "Rust 核心负责桌面事件、共享设置和角色协调。常规运行时每个角色有独立帧工作线程，WinUI 3 设置与菜单在子进程中运行。",
+    "nodes": [
+      {
+        "id": "launcher",
+        "label": "单文件 Rust 启动器\n校验 CAB、准备解压缓存、迁移资料",
+        "kind": "state"
+      },
+      {
+        "id": "desktop",
+        "label": "Rust 桌面主线程\nWin32 消息、配置、托盘与角色协调",
+        "kind": "state"
+      },
+      {
+        "id": "input",
+        "label": "桌面输入与会话\nRaw Input、鼠标捕获、锁屏与暂停",
+        "kind": "state"
+      },
+      {
+        "id": "settings",
+        "label": "WinUI 3 子进程\n设置、角色管理、快捷菜单与托盘菜单",
+        "kind": "state"
+      },
+      {
+        "id": "pipe",
+        "label": "JSON 行协议\n后台读写管道，Win32 消息唤醒核心",
+        "kind": "state"
+      },
+      {
+        "id": "profile",
+        "label": "角色与模型库\n最多同时显示 5 个角色，共享设置",
+        "kind": "state"
+      },
+      {
+        "id": "actor",
+        "label": "每角色 Actor\n独立动作、位置、显示窗口和帧工作线程",
+        "kind": "state"
+      },
+      {
+        "id": "behavior",
+        "label": "咖啡厅 XML 配置\n提起、点击、散步、返程和视线选项",
+        "kind": "state"
+      },
+      {
+        "id": "playback",
+        "label": "Playback\n动画片段、过渡与战斗动作",
+        "kind": "state"
+      },
+      {
+        "id": "motion",
+        "label": "Motion 与寻路\n透视地面、可见窗沿、避让与限位",
+        "kind": "state"
+      },
+      {
+        "id": "frame",
+        "label": "每角色 FramePainter\n采样姿势、蒙皮、绘制离屏帧",
+        "kind": "state"
+      },
+      {
+        "id": "gl",
+        "label": "WGL / OpenGL 3.3\n离屏绘制、采样解析及像素回读",
+        "kind": "state"
+      },
+      {
+        "id": "cpu",
+        "label": "软件光栅化\nOpenGL 不可用时回退",
+        "kind": "state"
+      },
+      {
+        "id": "window",
+        "label": "Win32 分层窗口\n稳定画布、边缘裁切与角色层级",
+        "kind": "state"
+      },
+      {
+        "id": "agent",
+        "label": "Agent Hook 与通知气泡\n按资料目录投递本机消息",
+        "kind": "state"
+      },
+      {
+        "id": "compose",
+        "label": "桌面合成\n窗口提交后统一 DwmFlush",
+        "kind": "state"
+      },
+      {
+        "id": "storage",
+        "label": "本地资料\ncharacters.json、behavior、模型库",
+        "kind": "state"
+      },
+      {
+        "id": "diagnostics",
+        "label": "可选诊断\n帧率、日志与挂起转储",
+        "kind": "state"
+      }
+    ],
+    "edges": [
+      {
+        "source": "launcher",
+        "target": "desktop",
+        "label": "启动单文件版",
+        "kind": "normal"
+      },
+      {
+        "source": "input",
+        "target": "desktop",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "settings",
+        "target": "pipe",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "pipe",
+        "target": "settings",
+        "label": "状态与结果",
+        "kind": "normal"
+      },
+      {
+        "source": "pipe",
+        "target": "desktop",
+        "label": "操作",
+        "kind": "normal"
+      },
+      {
+        "source": "desktop",
+        "target": "pipe",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "desktop",
+        "target": "profile",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "profile",
+        "target": "actor",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "actor",
+        "target": "behavior",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "actor",
+        "target": "motion",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "behavior",
+        "target": "playback",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "behavior",
+        "target": "motion",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "motion",
+        "target": "playback",
+        "label": "动作事件",
+        "kind": "normal"
+      },
+      {
+        "source": "playback",
+        "target": "frame",
+        "label": "呈现姿势",
+        "kind": "normal"
+      },
+      {
+        "source": "motion",
+        "target": "frame",
+        "label": "位置和朝向",
+        "kind": "normal"
+      },
+      {
+        "source": "frame",
+        "target": "gl",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "frame",
+        "target": "cpu",
+        "label": "回退",
+        "kind": "normal"
+      },
+      {
+        "source": "gl",
+        "target": "window",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "cpu",
+        "target": "window",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "window",
+        "target": "compose",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "agent",
+        "target": "desktop",
+        "label": "通知",
+        "kind": "normal"
+      },
+      {
+        "source": "desktop",
+        "target": "compose",
+        "label": "气泡与提示",
+        "kind": "normal"
+      },
+      {
+        "source": "profile",
+        "target": "storage",
+        "label": "读写",
+        "kind": "dashed"
+      },
+      {
+        "source": "behavior",
+        "target": "storage",
+        "label": "轮询 XML",
+        "kind": "dashed"
+      },
+      {
+        "source": "desktop",
+        "target": "diagnostics",
+        "label": "记录进度",
+        "kind": "dashed"
+      }
+    ],
+    "sources": [
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/mod.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/gui.rs",
+      "BA-Desktop-Pets/winui/SettingsApplication.cs",
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/frame.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/platform.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/gpu.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/bin/ba-desktop-pets-launcher.rs"
+    ],
+    "direction": "TB"
+  },
+  {
+    "key": "02-behavior-overview",
+    "title": "角色行为总览",
+    "description": "每个角色独立选择咖啡厅、战斗或列队模式。移动、视线和手动旋转由 Motion 协调，动作由 Playback 播放。",
+    "nodes": [
+      {
+        "id": "start",
+        "label": "启动或导入 GLB\n分析可用片段和动作能力",
+        "kind": "state"
+      },
+      {
+        "id": "mode",
+        "label": "选择受支持的角色模式",
+        "kind": "decision"
+      },
+      {
+        "id": "cafe",
+        "label": "咖啡厅\n待机、点击反应、散步与返程",
+        "kind": "state"
+      },
+      {
+        "id": "battle",
+        "label": "战斗\n待机、移动、翻越、攻击、换弹和指挥",
+        "kind": "state"
+      },
+      {
+        "id": "formation",
+        "label": "列队\n列队待机、提起及手动技能",
+        "kind": "state"
+      },
+      {
+        "id": "input",
+        "label": "桌面输入\n空闲时长、连续输入、鼠标与键盘",
+        "kind": "state"
+      },
+      {
+        "id": "follow",
+        "label": "位置跟随\n区间外启动，向区间中点移动",
+        "kind": "state"
+      },
+      {
+        "id": "look",
+        "label": "咖啡厅视线\n平滑跟踪或 30° 阈值转身",
+        "kind": "state"
+      },
+      {
+        "id": "interaction",
+        "label": "手动操作\n左键提放、右键或中键旋转、滚轮缩放",
+        "kind": "state"
+      },
+      {
+        "id": "clicks",
+        "label": "点击序列\n单击反应、双击技能、三击切换模式",
+        "kind": "state"
+      },
+      {
+        "id": "inspection",
+        "label": "观赏模式\n暂停自行移动、追踪与三击切换",
+        "kind": "state"
+      },
+      {
+        "id": "pause",
+        "label": "桌面暂停与快捷菜单\n桌面暂停时停止更新，翻越可继续",
+        "kind": "state"
+      },
+      {
+        "id": "frame",
+        "label": "绘制角色、气泡与提示\n透视投影、置顶与边缘裁切",
+        "kind": "state"
+      },
+      {
+        "id": "roster",
+        "label": "隐藏角色或退出\n隐藏最后一个角色后可由托盘恢复",
+        "kind": "exit"
+      }
+    ],
+    "edges": [
+      {
+        "source": "start",
+        "target": "mode",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "mode",
+        "target": "cafe",
+        "label": "咖啡厅",
+        "kind": "normal"
+      },
+      {
+        "source": "mode",
+        "target": "battle",
+        "label": "战斗",
+        "kind": "normal"
+      },
+      {
+        "source": "mode",
+        "target": "formation",
+        "label": "列队",
+        "kind": "normal"
+      },
+      {
+        "source": "input",
+        "target": "cafe",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "input",
+        "target": "battle",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "input",
+        "target": "follow",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "input",
+        "target": "look",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "cafe",
+        "target": "follow",
+        "label": "有行走片段",
+        "kind": "normal"
+      },
+      {
+        "source": "battle",
+        "target": "follow",
+        "label": "有移动片段",
+        "kind": "normal"
+      },
+      {
+        "source": "cafe",
+        "target": "look",
+        "label": "无移动目标",
+        "kind": "normal"
+      },
+      {
+        "source": "interaction",
+        "target": "frame",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "interaction",
+        "target": "pause",
+        "label": "打开快捷菜单",
+        "kind": "normal"
+      },
+      {
+        "source": "clicks",
+        "target": "cafe",
+        "label": "反应",
+        "kind": "normal"
+      },
+      {
+        "source": "clicks",
+        "target": "battle",
+        "label": "指挥",
+        "kind": "normal"
+      },
+      {
+        "source": "clicks",
+        "target": "mode",
+        "label": "三击",
+        "kind": "normal"
+      },
+      {
+        "source": "inspection",
+        "target": "frame",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "pause",
+        "target": "frame",
+        "label": "恢复或允许继续的动作",
+        "kind": "normal"
+      },
+      {
+        "source": "cafe",
+        "target": "frame",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "battle",
+        "target": "frame",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "formation",
+        "target": "frame",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "follow",
+        "target": "frame",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "look",
+        "target": "frame",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "interaction",
+        "target": "roster",
+        "label": "菜单操作",
+        "kind": "normal"
+      }
+    ],
+    "sources": [
+      "BA-Desktop-Pets/rust/pet-core/src/playback.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/motion.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/mod.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/session.rs"
+    ],
+    "direction": "TB"
+  },
+  {
+    "key": "03-cafe-behavior-tree",
+    "title": "咖啡厅行为配置与执行",
+    "description": "每角色 XML 提供动作和能力配置。Rust 读取模板节点并提取规则，实际动作顺序由 Playback 和 Motion 决定。",
+    "nodes": [
+      {
+        "id": "xml",
+        "label": "behavior/*.bt.xml\n首次生成模板，每 500 ms 检查",
+        "kind": "state"
+      },
+      {
+        "id": "parse",
+        "label": "查找主树并校验节点和动画片段",
+        "kind": "decision"
+      },
+      {
+        "id": "error",
+        "label": "保留上次有效规则\n写入对应 .error.txt",
+        "kind": "exit"
+      },
+      {
+        "id": "rules",
+        "label": "提取咖啡厅规则\n待机、提起、点击、散步、返程、视线",
+        "kind": "state"
+      },
+      {
+        "id": "pickup",
+        "label": "IsDragging / LoopAnimation\n提起时选用配置片段或待机",
+        "kind": "state"
+      },
+      {
+        "id": "reaction",
+        "label": "HasPendingClick / PlayAnimation\n待机或走动时响应点击",
+        "kind": "state"
+      },
+      {
+        "id": "pending",
+        "label": "反应播放中再点击\n记录一次待处理反应",
+        "kind": "state"
+      },
+      {
+        "id": "home",
+        "label": "ReturnHome\n无输入后恢复输入，且散步开启、跟随关闭",
+        "kind": "state"
+      },
+      {
+        "id": "wander",
+        "label": "WalkRandom\n空闲达标且冷却结束后选择可达路线",
+        "kind": "state"
+      },
+      {
+        "id": "gaze",
+        "label": "FaceCursor\n启用视线能力，由 Motion 检查输入",
+        "kind": "state"
+      },
+      {
+        "id": "idle",
+        "label": "LoopAnimation\n咖啡厅纯待机以 0.75× 播放",
+        "kind": "state"
+      },
+      {
+        "id": "host",
+        "label": "Motion / Playback\n依模式、动作与交互状态执行规则",
+        "kind": "state"
+      },
+      {
+        "id": "fallback",
+        "label": "模型缺少可选片段\n模板省略对应分支或使用待机",
+        "kind": "note"
+      }
+    ],
+    "edges": [
+      {
+        "source": "xml",
+        "target": "parse",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "parse",
+        "target": "error",
+        "label": "失败",
+        "kind": "normal"
+      },
+      {
+        "source": "parse",
+        "target": "rules",
+        "label": "有效",
+        "kind": "normal"
+      },
+      {
+        "source": "rules",
+        "target": "pickup",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "rules",
+        "target": "reaction",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "rules",
+        "target": "home",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "rules",
+        "target": "wander",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "rules",
+        "target": "gaze",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "rules",
+        "target": "idle",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "reaction",
+        "target": "pending",
+        "label": "播放中再点击",
+        "kind": "normal"
+      },
+      {
+        "source": "pending",
+        "target": "reaction",
+        "label": "当前反应完成",
+        "kind": "normal"
+      },
+      {
+        "source": "fallback",
+        "target": "rules",
+        "label": "能力映射",
+        "kind": "dashed"
+      },
+      {
+        "source": "pickup",
+        "target": "host",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "reaction",
+        "target": "host",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "home",
+        "target": "host",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "wander",
+        "target": "host",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "gaze",
+        "target": "host",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "idle",
+        "target": "host",
+        "label": "",
+        "kind": "normal"
+      }
+    ],
+    "sources": [
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/behavior.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/behavior/xml.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/motion.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/playback.rs"
+    ],
+    "direction": "TB"
+  },
+  {
+    "key": "04-battle-state-machine",
+    "title": "战斗动作状态与片段",
+    "description": "图中区分 Playback 的动作、攻击内部阶段与 Motion 的位移。Normal、Stand、Kneel 按模型可用的待机与攻击配对选择。",
+    "nodes": [
+      {
+        "id": "entry",
+        "label": "进入战斗或结束提起\n选择可用待机姿态",
+        "kind": "note"
+      },
+      {
+        "id": "idle",
+        "label": "Idle · 姿态待机",
+        "kind": "state"
+      },
+      {
+        "id": "walking",
+        "label": "Walk · Move_Ing 循环",
+        "kind": "state"
+      },
+      {
+        "id": "jumping",
+        "label": "Jump · Move_Jump 单次\n按计划持续位移",
+        "kind": "state"
+      },
+      {
+        "id": "brake",
+        "label": "Walk 收尾 · Move_End_姿态\n与脚部制动位移同步",
+        "kind": "state"
+      },
+      {
+        "id": "attack_start",
+        "label": "Attack / Start\nAttack_Start，缺少时直接开火",
+        "kind": "state"
+      },
+      {
+        "id": "attack_fire",
+        "label": "Attack / Fire\nAttack_Ing 单次",
+        "kind": "state"
+      },
+      {
+        "id": "attack_ready",
+        "label": "Attack / Ready\nAttack_Delay 或同姿态 Idle",
+        "kind": "state"
+      },
+      {
+        "id": "attack_end",
+        "label": "Attack / End\nAttack_End 收枪，可跳过",
+        "kind": "state"
+      },
+      {
+        "id": "reload",
+        "label": "Reload · 换弹片段",
+        "kind": "state"
+      },
+      {
+        "id": "command",
+        "label": "Command · Callsign 指挥",
+        "kind": "state"
+      },
+      {
+        "id": "lift",
+        "label": "Lift · 提起片段或待机",
+        "kind": "state"
+      },
+      {
+        "id": "skill",
+        "label": "Skill · 手动或自动技能",
+        "kind": "state"
+      },
+      {
+        "id": "restore",
+        "label": "自动技能结束\n恢复原动作、片段队列及进度",
+        "kind": "note"
+      },
+      {
+        "id": "victory",
+        "label": "Victory · 胜利序列\n可选 Start，End 最多三次",
+        "kind": "state"
+      },
+      {
+        "id": "retreat",
+        "label": "Retreat · 死亡及退场片段",
+        "kind": "state"
+      },
+      {
+        "id": "cafe",
+        "label": "返回咖啡厅",
+        "kind": "exit"
+      },
+      {
+        "id": "interrupts",
+        "label": "按事件进入可用的独立动作\n打断与缓存见 05 图",
+        "kind": "note"
+      }
+    ],
+    "edges": [
+      {
+        "source": "entry",
+        "target": "idle",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "idle",
+        "target": "walking",
+        "label": "行走",
+        "kind": "normal"
+      },
+      {
+        "source": "walking",
+        "target": "jumping",
+        "label": "可跨越边界",
+        "kind": "normal"
+      },
+      {
+        "source": "jumping",
+        "target": "walking",
+        "label": "落地后继续",
+        "kind": "normal"
+      },
+      {
+        "source": "jumping",
+        "target": "brake",
+        "label": "落地后停止",
+        "kind": "normal"
+      },
+      {
+        "source": "jumping",
+        "target": "victory",
+        "label": "消费待处理结算",
+        "kind": "normal"
+      },
+      {
+        "source": "walking",
+        "target": "brake",
+        "label": "结束行走",
+        "kind": "normal"
+      },
+      {
+        "source": "brake",
+        "target": "walking",
+        "label": "收到新的移动目标",
+        "kind": "normal"
+      },
+      {
+        "source": "brake",
+        "target": "idle",
+        "label": "停稳",
+        "kind": "normal"
+      },
+      {
+        "source": "idle",
+        "target": "attack_start",
+        "label": "攻击",
+        "kind": "normal"
+      },
+      {
+        "source": "attack_start",
+        "target": "attack_fire",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "attack_fire",
+        "target": "attack_ready",
+        "label": "开火完成",
+        "kind": "normal"
+      },
+      {
+        "source": "attack_ready",
+        "target": "attack_fire",
+        "label": "有后续攻击",
+        "kind": "normal"
+      },
+      {
+        "source": "attack_ready",
+        "target": "attack_end",
+        "label": "有换弹请求或键盘超时",
+        "kind": "normal"
+      },
+      {
+        "source": "attack_end",
+        "target": "reload",
+        "label": "存在缓存的换弹",
+        "kind": "normal"
+      },
+      {
+        "source": "attack_end",
+        "target": "idle",
+        "label": "无换弹或缺片段",
+        "kind": "normal"
+      },
+      {
+        "source": "idle",
+        "target": "reload",
+        "label": "可用换弹请求",
+        "kind": "normal"
+      },
+      {
+        "source": "reload",
+        "target": "idle",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "idle",
+        "target": "command",
+        "label": "指挥事件",
+        "kind": "normal"
+      },
+      {
+        "source": "command",
+        "target": "idle",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "interrupts",
+        "target": "lift",
+        "label": "提起",
+        "kind": "normal"
+      },
+      {
+        "source": "lift",
+        "target": "entry",
+        "label": "松开",
+        "kind": "normal"
+      },
+      {
+        "source": "interrupts",
+        "target": "skill",
+        "label": "技能",
+        "kind": "normal"
+      },
+      {
+        "source": "skill",
+        "target": "restore",
+        "label": "自动技能",
+        "kind": "normal"
+      },
+      {
+        "source": "skill",
+        "target": "idle",
+        "label": "手动技能",
+        "kind": "normal"
+      },
+      {
+        "source": "interrupts",
+        "target": "victory",
+        "label": "其他窗口关闭",
+        "kind": "normal"
+      },
+      {
+        "source": "victory",
+        "target": "entry",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "interrupts",
+        "target": "retreat",
+        "label": "退场事件",
+        "kind": "normal"
+      },
+      {
+        "source": "retreat",
+        "target": "cafe",
+        "label": "结束或缺片段",
+        "kind": "normal"
+      }
+    ],
+    "sources": [
+      "BA-Desktop-Pets/rust/pet-core/src/playback.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/playback/catalogue.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/motion.rs"
+    ],
+    "direction": "TB"
+  },
+  {
+    "key": "05-battle-priority",
+    "title": "战斗打断与请求处理",
+    "description": "桌面输入先形成事件，Playback 再按当前动作校验。移动规划与动画阶段各有独立的暂停和恢复条件。",
+    "nodes": [
+      {
+        "id": "events",
+        "label": "Win32 输入与窗口观察\n拖拽、点击、按键、其他窗口关闭",
+        "kind": "state"
+      },
+      {
+        "id": "drag",
+        "label": "开始提起或松开？",
+        "kind": "decision"
+      },
+      {
+        "id": "lift",
+        "label": "Lift 清理已缓存的攻击、换弹、胜利与技能",
+        "kind": "state"
+      },
+      {
+        "id": "drop",
+        "label": "Drop 返回当前模式待机\n提起期间抑制自动移动",
+        "kind": "state"
+      },
+      {
+        "id": "clicks",
+        "label": "角色点击序列\n双击尝试手动技能，三击切换模式",
+        "kind": "state"
+      },
+      {
+        "id": "menu",
+        "label": "角色快捷菜单打开？",
+        "kind": "decision"
+      },
+      {
+        "id": "pause",
+        "label": "抑制常规桌面输入和移动计划\n已开始的翻越继续",
+        "kind": "state"
+      },
+      {
+        "id": "attack",
+        "label": "攻击输入\n按下沿去重 0.12 s，最多缓存一次",
+        "kind": "state"
+      },
+      {
+        "id": "reload",
+        "label": "换弹输入\n待机时直接尝试，攻击时缓存",
+        "kind": "state"
+      },
+      {
+        "id": "command",
+        "label": "指挥输入\n全局释放从战斗角色抽选，按概率发起",
+        "kind": "state"
+      },
+      {
+        "id": "closed",
+        "label": "其他应用可见窗口消失\n战斗翻越中将胜利请求留到落地",
+        "kind": "state"
+      },
+      {
+        "id": "auto",
+        "label": "持续输入触发自动技能\n按概率且具备片段、动作允许",
+        "kind": "state"
+      },
+      {
+        "id": "ready",
+        "label": "攻击等待阶段",
+        "kind": "decision"
+      },
+      {
+        "id": "priority",
+        "label": "换弹优先，其次键盘超时收枪\n否则处理后续攻击",
+        "kind": "state"
+      },
+      {
+        "id": "play",
+        "label": "推进当前动作及阶段\n需要时恢复自动技能打断前的进度",
+        "kind": "state"
+      }
+    ],
+    "edges": [
+      {
+        "source": "events",
+        "target": "drag",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "drag",
+        "target": "lift",
+        "label": "提起",
+        "kind": "normal"
+      },
+      {
+        "source": "drag",
+        "target": "drop",
+        "label": "松开",
+        "kind": "normal"
+      },
+      {
+        "source": "drag",
+        "target": "clicks",
+        "label": "点击",
+        "kind": "normal"
+      },
+      {
+        "source": "events",
+        "target": "menu",
+        "label": "常规桌面输入",
+        "kind": "normal"
+      },
+      {
+        "source": "menu",
+        "target": "pause",
+        "label": "是",
+        "kind": "normal"
+      },
+      {
+        "source": "menu",
+        "target": "attack",
+        "label": "否",
+        "kind": "normal"
+      },
+      {
+        "source": "menu",
+        "target": "reload",
+        "label": "否",
+        "kind": "normal"
+      },
+      {
+        "source": "menu",
+        "target": "command",
+        "label": "否",
+        "kind": "normal"
+      },
+      {
+        "source": "events",
+        "target": "closed",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "attack",
+        "target": "ready",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "reload",
+        "target": "ready",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "ready",
+        "target": "priority",
+        "label": "是",
+        "kind": "normal"
+      },
+      {
+        "source": "ready",
+        "target": "play",
+        "label": "其他阶段",
+        "kind": "normal"
+      },
+      {
+        "source": "events",
+        "target": "auto",
+        "label": "连续输入",
+        "kind": "normal"
+      },
+      {
+        "source": "lift",
+        "target": "play",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "drop",
+        "target": "play",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "clicks",
+        "target": "play",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "command",
+        "target": "play",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "closed",
+        "target": "play",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "auto",
+        "target": "play",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "priority",
+        "target": "play",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "pause",
+        "target": "play",
+        "label": "",
+        "kind": "normal"
+      }
+    ],
+    "sources": [
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/mod.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/input.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/motion.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/playback.rs"
+    ],
+    "direction": "TB"
+  },
+  {
+    "key": "06-follow-and-placement",
+    "title": "公共移动、屏幕边缘与翻越",
+    "description": "位置跟随以模型本体宽度衡量距离。地面锚点用于移动，待机轮廓用于贴边落点，当前动画超出屏幕的部分由显示窗口裁切。",
+    "nodes": [
+      {
+        "id": "entry",
+        "label": "咖啡厅或战斗\n有行走能力且当前动作允许移动",
+        "kind": "state"
+      },
+      {
+        "id": "following",
+        "label": "位置跟随开启？",
+        "kind": "decision"
+      },
+      {
+        "id": "pointer",
+        "label": "鼠标处于可跟随工作区？",
+        "kind": "decision"
+      },
+      {
+        "id": "range",
+        "label": "本体与鼠标间距超出设定区间？",
+        "kind": "decision"
+      },
+      {
+        "id": "target",
+        "label": "向区间中点规划落点\n最近距离为 0 时仅靠近",
+        "kind": "state"
+      },
+      {
+        "id": "wander",
+        "label": "空闲散步或战斗短走\n检查完整路线及待机落点",
+        "kind": "state"
+      },
+      {
+        "id": "route",
+        "label": "投影到地面路线\n优先工作区、安全距离与角色避让",
+        "kind": "state"
+      },
+      {
+        "id": "crossing",
+        "label": "战斗移动遇到可达的边界？",
+        "kind": "decision"
+      },
+      {
+        "id": "jump",
+        "label": "按移动方向规划跳跃\n使用可见窗沿或跨屏路线",
+        "kind": "state"
+      },
+      {
+        "id": "walk",
+        "label": "按照透视地面速度移动\n缓存稳定跟随目标及避让方向",
+        "kind": "state"
+      },
+      {
+        "id": "settle",
+        "label": "抵达、会车受阻或当前目标失效\n停止移动或接续可用路线",
+        "kind": "state"
+      },
+      {
+        "id": "rest",
+        "label": "保持当前位置\n工作区外暂停跟随",
+        "kind": "state"
+      },
+      {
+        "id": "manual",
+        "label": "拖放使用待机包围盒\n左右及底边保留角色可见范围",
+        "kind": "state"
+      },
+      {
+        "id": "lock",
+        "label": "贴边旋转沿用旋转前的限位朝向\n松开仍保持落点",
+        "kind": "state"
+      },
+      {
+        "id": "clip",
+        "label": "裁切工作区外的动画部件\n底边保留至少 6 个逻辑像素",
+        "kind": "state"
+      }
+    ],
+    "edges": [
+      {
+        "source": "entry",
+        "target": "following",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "following",
+        "target": "pointer",
+        "label": "是",
+        "kind": "normal"
+      },
+      {
+        "source": "following",
+        "target": "wander",
+        "label": "否",
+        "kind": "normal"
+      },
+      {
+        "source": "pointer",
+        "target": "range",
+        "label": "是",
+        "kind": "normal"
+      },
+      {
+        "source": "pointer",
+        "target": "rest",
+        "label": "否",
+        "kind": "normal"
+      },
+      {
+        "source": "range",
+        "target": "target",
+        "label": "启动或续行",
+        "kind": "normal"
+      },
+      {
+        "source": "range",
+        "target": "rest",
+        "label": "区间内静止",
+        "kind": "normal"
+      },
+      {
+        "source": "target",
+        "target": "route",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "wander",
+        "target": "route",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "route",
+        "target": "crossing",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "crossing",
+        "target": "jump",
+        "label": "有 Jump 且落点可达",
+        "kind": "normal"
+      },
+      {
+        "source": "crossing",
+        "target": "walk",
+        "label": "无需翻越",
+        "kind": "normal"
+      },
+      {
+        "source": "jump",
+        "target": "walk",
+        "label": "落地继续",
+        "kind": "normal"
+      },
+      {
+        "source": "jump",
+        "target": "settle",
+        "label": "落地停止",
+        "kind": "normal"
+      },
+      {
+        "source": "walk",
+        "target": "settle",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "settle",
+        "target": "rest",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "manual",
+        "target": "clip",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "lock",
+        "target": "clip",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "walk",
+        "target": "clip",
+        "label": "",
+        "kind": "normal"
+      }
+    ],
+    "sources": [
+      "BA-Desktop-Pets/rust/pet-core/src/motion.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/desktop_route.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/crowd.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/boundary.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/mod.rs"
+    ],
+    "direction": "TB"
+  },
+  {
+    "key": "07-cafe-look-tracking",
+    "title": "咖啡厅视线追踪",
+    "description": "视线追踪改变朝向，地面锚点沿用上次放置的位置。平滑模式持续转向，阈值模式使用原地行走动画完成转身。",
+    "nodes": [
+      {
+        "id": "entry",
+        "label": "咖啡厅开启视线追踪\n当前可进行自行行为",
+        "kind": "state"
+      },
+      {
+        "id": "activity",
+        "label": "持续输入达标，或关闭跟随与散步？",
+        "kind": "decision"
+      },
+      {
+        "id": "eligible",
+        "label": "无移动目标、拖拽、旋转、观赏及冷却？",
+        "kind": "decision"
+      },
+      {
+        "id": "pointer",
+        "label": "鼠标处于追踪工作区内？",
+        "kind": "decision"
+      },
+      {
+        "id": "gaze",
+        "label": "由眼高计算方向\n鼠标静止时复用参考偏移",
+        "kind": "state"
+      },
+      {
+        "id": "mode",
+        "label": "选择追踪方式",
+        "kind": "decision"
+      },
+      {
+        "id": "smooth",
+        "label": "平滑追踪\n向目标逐步转身，保留待机动画",
+        "kind": "state"
+      },
+      {
+        "id": "threshold",
+        "label": "角差达到 30°？",
+        "kind": "decision"
+      },
+      {
+        "id": "turning",
+        "label": "原地转身并用 Cafe_Walk 表现步态\n最大角速度 240°/s",
+        "kind": "state"
+      },
+      {
+        "id": "settle",
+        "label": "转向完成，回到待机",
+        "kind": "state"
+      },
+      {
+        "id": "hold",
+        "label": "保持或恢复待机\n角色落点保持固定",
+        "kind": "state"
+      }
+    ],
+    "edges": [
+      {
+        "source": "entry",
+        "target": "activity",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "activity",
+        "target": "eligible",
+        "label": "是",
+        "kind": "normal"
+      },
+      {
+        "source": "activity",
+        "target": "hold",
+        "label": "否",
+        "kind": "normal"
+      },
+      {
+        "source": "eligible",
+        "target": "pointer",
+        "label": "是",
+        "kind": "normal"
+      },
+      {
+        "source": "eligible",
+        "target": "hold",
+        "label": "否",
+        "kind": "normal"
+      },
+      {
+        "source": "pointer",
+        "target": "gaze",
+        "label": "是",
+        "kind": "normal"
+      },
+      {
+        "source": "pointer",
+        "target": "hold",
+        "label": "否",
+        "kind": "normal"
+      },
+      {
+        "source": "gaze",
+        "target": "mode",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "mode",
+        "target": "smooth",
+        "label": "平滑",
+        "kind": "normal"
+      },
+      {
+        "source": "mode",
+        "target": "threshold",
+        "label": "阈值",
+        "kind": "normal"
+      },
+      {
+        "source": "threshold",
+        "target": "turning",
+        "label": "是",
+        "kind": "normal"
+      },
+      {
+        "source": "threshold",
+        "target": "hold",
+        "label": "否",
+        "kind": "normal"
+      },
+      {
+        "source": "turning",
+        "target": "settle",
+        "label": "到达目标朝向",
+        "kind": "normal"
+      },
+      {
+        "source": "settle",
+        "target": "entry",
+        "label": "下一轮",
+        "kind": "normal"
+      },
+      {
+        "source": "smooth",
+        "target": "entry",
+        "label": "下一帧",
+        "kind": "normal"
+      }
+    ],
+    "sources": [
+      "BA-Desktop-Pets/rust/pet-core/src/motion.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/playback.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/boundary.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/mod.rs"
+    ],
+    "direction": "TB"
+  },
+  {
+    "key": "08-import-pipeline",
+    "title": "GLB 导入与动作能力",
+    "description": "后台线程读取、校验和复制 GLB，主线程合入角色记录并复用解析后的 Model。动作能力由模型内容决定。",
+    "nodes": [
+      {
+        "id": "select",
+        "label": "WinUI 发起批量导入\n通过 Windows 文件选择器选取 GLB",
+        "kind": "state"
+      },
+      {
+        "id": "worker",
+        "label": "导入工作线程读取文件\n按批次逐个处理",
+        "kind": "state"
+      },
+      {
+        "id": "parse",
+        "label": "Rust gltf 读取 GLB 2.0\n内嵌缓冲区和 PNG/JPEG 贴图",
+        "kind": "state"
+      },
+      {
+        "id": "valid",
+        "label": "结构及模型数据可用？",
+        "kind": "decision"
+      },
+      {
+        "id": "error",
+        "label": "显示该文件的错误\n继续其他文件",
+        "kind": "exit"
+      },
+      {
+        "id": "model",
+        "label": "节点层级、Skin、Morph 与原始动画\nSTEP / LINEAR / CUBICSPLINE",
+        "kind": "state"
+      },
+      {
+        "id": "library",
+        "label": "写入当前模型库\n同内容复用，同名不同内容另存",
+        "kind": "state"
+      },
+      {
+        "id": "record",
+        "label": "更新角色记录与选择\n有空位时显示，最多 5 个角色",
+        "kind": "state"
+      },
+      {
+        "id": "catalog",
+        "label": "动作名匹配\n关键词、别名、动画家族及编号",
+        "kind": "state"
+      },
+      {
+        "id": "cafe",
+        "label": "咖啡厅\n待机可回退到战斗待机或首片段",
+        "kind": "state"
+      },
+      {
+        "id": "battle",
+        "label": "战斗\n要求同姿态 Idle 与 Attack 配对",
+        "kind": "state"
+      },
+      {
+        "id": "formation",
+        "label": "列队\n依模型的编队待机片段开放",
+        "kind": "state"
+      },
+      {
+        "id": "optional",
+        "label": "可选动作缺失\n跳过对应技能、换弹或翻越",
+        "kind": "state"
+      },
+      {
+        "id": "metrics",
+        "label": "测量模型\n本体宽度、眼高、待机轮廓和制动",
+        "kind": "state"
+      },
+      {
+        "id": "render",
+        "label": "供帧线程采样和绘制\n动画姿势过渡、蒙皮、OpenGL 或软件",
+        "kind": "state"
+      }
+    ],
+    "edges": [
+      {
+        "source": "select",
+        "target": "worker",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "worker",
+        "target": "parse",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "parse",
+        "target": "valid",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "valid",
+        "target": "error",
+        "label": "失败",
+        "kind": "normal"
+      },
+      {
+        "source": "valid",
+        "target": "model",
+        "label": "通过",
+        "kind": "normal"
+      },
+      {
+        "source": "model",
+        "target": "library",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "library",
+        "target": "record",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "record",
+        "target": "catalog",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "catalog",
+        "target": "cafe",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "catalog",
+        "target": "battle",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "catalog",
+        "target": "formation",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "catalog",
+        "target": "optional",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "model",
+        "target": "metrics",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "cafe",
+        "target": "render",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "battle",
+        "target": "render",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "formation",
+        "target": "render",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "optional",
+        "target": "render",
+        "label": "",
+        "kind": "normal"
+      },
+      {
+        "source": "metrics",
+        "target": "render",
+        "label": "",
+        "kind": "normal"
+      }
+    ],
+    "sources": [
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/mod.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/storage.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/model.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/animation.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/playback/catalogue.rs",
+      "BA-Desktop-Pets/rust/pet-core/src/desktop/frame.rs"
+    ],
+    "direction": "TB"
+  }
+]

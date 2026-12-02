@@ -1,0 +1,15 @@
+BA Desktop Pets 2.0.0
+Copyright (C) 2026 FrancisRi.
+Application source code: GPL-3.0-only. See GPL-3.0-only.txt.
+
+The default Reisa.glb is supplied by BlueArchiveModels. Rights to the
+character, mesh, textures and animations belong to their respective holders.
+
+Rust dependency versions and license identifiers appear in
+rust/dependencies.txt. The accompanying directories contain the component
+license texts. WinUI 3, Windows App SDK and .NET notices are under
+../winui/licenses/. See ../CREDITS.md for acknowledgments.
+
+GNU toolchain builds also include GCC runtime components under the GPLv3
+with the GCC Runtime Library Exception; see GCC-GPL3.txt and
+GCC-runtime-exception.txt.

@@ -1,0 +1,40 @@
+%% BA Desktop Pets 2.0.0
+flowchart TB
+  events["Win32 输入与窗口观察<br/>拖拽、点击、按键、其他窗口关闭"]
+  drag{"开始提起或松开？"}
+  lift["Lift 清理已缓存的攻击、换弹、胜利与技能"]
+  drop["Drop 返回当前模式待机<br/>提起期间抑制自动移动"]
+  clicks["角色点击序列<br/>双击尝试手动技能，三击切换模式"]
+  menu{"角色快捷菜单打开？"}
+  pause["抑制常规桌面输入和移动计划<br/>已开始的翻越继续"]
+  attack["攻击输入<br/>按下沿去重 0.12 s，最多缓存一次"]
+  reload["换弹输入<br/>待机时直接尝试，攻击时缓存"]
+  command["指挥输入<br/>全局释放从战斗角色抽选，按概率发起"]
+  closed["其他应用可见窗口消失<br/>战斗翻越中将胜利请求留到落地"]
+  auto["持续输入触发自动技能<br/>按概率且具备片段、动作允许"]
+  ready{"攻击等待阶段"}
+  priority["换弹优先，其次键盘超时收枪<br/>否则处理后续攻击"]
+  play["推进当前动作及阶段<br/>需要时恢复自动技能打断前的进度"]
+  events --> drag
+  drag -->|"提起"| lift
+  drag -->|"松开"| drop
+  drag -->|"点击"| clicks
+  events -->|"常规桌面输入"| menu
+  menu -->|"是"| pause
+  menu -->|"否"| attack
+  menu -->|"否"| reload
+  menu -->|"否"| command
+  events --> closed
+  attack --> ready
+  reload --> ready
+  ready -->|"是"| priority
+  ready -->|"其他阶段"| play
+  events -->|"连续输入"| auto
+  lift --> play
+  drop --> play
+  clicks --> play
+  command --> play
+  closed --> play
+  auto --> play
+  priority --> play
+  pause --> play

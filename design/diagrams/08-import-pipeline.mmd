@@ -1,0 +1,35 @@
+%% BA Desktop Pets 2.0.0
+flowchart TB
+  select["WinUI 发起批量导入<br/>通过 Windows 文件选择器选取 GLB"]
+  worker["导入工作线程读取文件<br/>按批次逐个处理"]
+  parse["Rust gltf 读取 GLB 2.0<br/>内嵌缓冲区和 PNG/JPEG 贴图"]
+  valid{"结构及模型数据可用？"}
+  error["显示该文件的错误<br/>继续其他文件"]
+  model["节点层级、Skin、Morph 与原始动画<br/>STEP / LINEAR / CUBICSPLINE"]
+  library["写入当前模型库<br/>同内容复用，同名不同内容另存"]
+  record["更新角色记录与选择<br/>有空位时显示，最多 5 个角色"]
+  catalog["动作名匹配<br/>关键词、别名、动画家族及编号"]
+  cafe["咖啡厅<br/>待机可回退到战斗待机或首片段"]
+  battle["战斗<br/>要求同姿态 Idle 与 Attack 配对"]
+  formation["列队<br/>依模型的编队待机片段开放"]
+  optional["可选动作缺失<br/>跳过对应技能、换弹或翻越"]
+  metrics["测量模型<br/>本体宽度、眼高、待机轮廓和制动"]
+  render["供帧线程采样和绘制<br/>动画姿势过渡、蒙皮、OpenGL 或软件"]
+  select --> worker
+  worker --> parse
+  parse --> valid
+  valid -->|"失败"| error
+  valid -->|"通过"| model
+  model --> library
+  library --> record
+  record --> catalog
+  catalog --> cafe
+  catalog --> battle
+  catalog --> formation
+  catalog --> optional
+  model --> metrics
+  cafe --> render
+  battle --> render
+  formation --> render
+  optional --> render
+  metrics --> render

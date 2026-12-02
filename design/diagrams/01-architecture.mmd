@@ -1,0 +1,45 @@
+%% BA Desktop Pets 2.0.0
+flowchart TB
+  launcher["单文件 Rust 启动器<br/>校验 CAB、准备解压缓存、迁移资料"]
+  desktop["Rust 桌面主线程<br/>Win32 消息、配置、托盘与角色协调"]
+  input["桌面输入与会话<br/>Raw Input、鼠标捕获、锁屏与暂停"]
+  settings["WinUI 3 子进程<br/>设置、角色管理、快捷菜单与托盘菜单"]
+  pipe["JSON 行协议<br/>后台读写管道，Win32 消息唤醒核心"]
+  profile["角色与模型库<br/>最多同时显示 5 个角色，共享设置"]
+  actor["每角色 Actor<br/>独立动作、位置、显示窗口和帧工作线程"]
+  behavior["咖啡厅 XML 配置<br/>提起、点击、散步、返程和视线选项"]
+  playback["Playback<br/>动画片段、过渡与战斗动作"]
+  motion["Motion 与寻路<br/>透视地面、可见窗沿、避让与限位"]
+  frame["每角色 FramePainter<br/>采样姿势、蒙皮、绘制离屏帧"]
+  gl["WGL / OpenGL 3.3<br/>离屏绘制、采样解析及像素回读"]
+  cpu["软件光栅化<br/>OpenGL 不可用时回退"]
+  window["Win32 分层窗口<br/>稳定画布、边缘裁切与角色层级"]
+  agent["Agent Hook 与通知气泡<br/>按资料目录投递本机消息"]
+  compose["桌面合成<br/>窗口提交后统一 DwmFlush"]
+  storage["本地资料<br/>characters.json、behavior、模型库"]
+  diagnostics["可选诊断<br/>帧率、日志与挂起转储"]
+  launcher -->|"启动单文件版"| desktop
+  input --> desktop
+  settings --> pipe
+  pipe -->|"状态与结果"| settings
+  pipe -->|"操作"| desktop
+  desktop --> pipe
+  desktop --> profile
+  profile --> actor
+  actor --> behavior
+  actor --> motion
+  behavior --> playback
+  behavior --> motion
+  motion -->|"动作事件"| playback
+  playback -->|"呈现姿势"| frame
+  motion -->|"位置和朝向"| frame
+  frame --> gl
+  frame -->|"回退"| cpu
+  gl --> window
+  cpu --> window
+  window --> compose
+  agent -->|"通知"| desktop
+  desktop -->|"气泡与提示"| compose
+  profile -.->|"读写"| storage
+  behavior -.->|"轮询 XML"| storage
+  desktop -.->|"记录进度"| diagnostics

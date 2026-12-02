@@ -1,0 +1,33 @@
+%% BA Desktop Pets 2.0.0
+flowchart TB
+  xml["behavior/*.bt.xml<br/>首次生成模板，每 500 ms 检查"]
+  parse{"查找主树并校验节点和动画片段"}
+  error["保留上次有效规则<br/>写入对应 .error.txt"]
+  rules["提取咖啡厅规则<br/>待机、提起、点击、散步、返程、视线"]
+  pickup["IsDragging / LoopAnimation<br/>提起时选用配置片段或待机"]
+  reaction["HasPendingClick / PlayAnimation<br/>待机或走动时响应点击"]
+  pending["反应播放中再点击<br/>记录一次待处理反应"]
+  home["ReturnHome<br/>无输入后恢复输入，且散步开启、跟随关闭"]
+  wander["WalkRandom<br/>空闲达标且冷却结束后选择可达路线"]
+  gaze["FaceCursor<br/>启用视线能力，由 Motion 检查输入"]
+  idle["LoopAnimation<br/>咖啡厅纯待机以 0.75× 播放"]
+  host["Motion / Playback<br/>依模式、动作与交互状态执行规则"]
+  fallback["模型缺少可选片段<br/>模板省略对应分支或使用待机"]
+  xml --> parse
+  parse -->|"失败"| error
+  parse -->|"有效"| rules
+  rules --> pickup
+  rules --> reaction
+  rules --> home
+  rules --> wander
+  rules --> gaze
+  rules --> idle
+  reaction -->|"播放中再点击"| pending
+  pending -->|"当前反应完成"| reaction
+  fallback -.->|"能力映射"| rules
+  pickup --> host
+  reaction --> host
+  home --> host
+  wander --> host
+  gaze --> host
+  idle --> host
