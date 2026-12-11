@@ -20,6 +20,48 @@ pub struct Link {
     pub turn: String,
     pub session: String,
     pub transcript: PathBuf,
+    pub composer_prediction: bool,
+    pub suggestion: Option<String>,
+}
+
+pub fn is_prediction_hook(value: &Value) -> bool {
+    if [
+        "thread_source",
+        "turn_trigger",
+        "threadSource",
+        "turnTrigger",
+    ]
+    .iter()
+    .any(|key| value[key].as_str() == Some("composer_predictions"))
+    {
+        return true;
+    }
+    // Desktop's thread/sample marks its source on the RPC. Current command hooks
+    // omit that metadata, but send the prediction prompt on UserPromptSubmit.
+    if value["hook_event_name"] != "UserPromptSubmit"
+        || value["transcript_path"]
+            .as_str()
+            .is_some_and(|p| !p.is_empty())
+    {
+        return false;
+    }
+    let Some(prompt) = value["prompt"].as_str() else {
+        return false;
+    };
+    if let Some((_, schema)) = prompt.rsplit_once("\n\nReturn only JSON matching this schema: ")
+        && let Ok(schema) = serde_json::from_str::<Value>(schema.trim().trim_end_matches('.'))
+        && schema["properties"].get("suggestion").is_some()
+        && schema["required"] == serde_json::json!(["suggestion"])
+    {
+        return true;
+    }
+    // The service may supply a complete prompt with its own output instructions.
+    // Only apply this fallback to transient hooks without a transcript.
+    let lower = prompt.to_ascii_lowercase();
+    lower.contains("\"suggestion\"")
+        && (lower.contains("predict")
+            || lower.contains("confidence_score")
+            || lower.contains("p_iqv3_low"))
 }
 
 pub struct Update {

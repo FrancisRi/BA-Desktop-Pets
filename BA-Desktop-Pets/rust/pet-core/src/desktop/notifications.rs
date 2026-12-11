@@ -1,6 +1,6 @@
 use super::{
     bubble_text::{Mask, Text},
-    codex::{Codex, Link},
+    codex::{self, Codex, Link},
     platform::{self, Surface},
 };
 use ba_desktop_pets_core::WorkArea;
@@ -156,10 +156,19 @@ fn adapt(preset: &str, value: &Value) -> Option<Value> {
         ("cursor", "stop", "error") => ("Cursor", "error", ""),
         _ => return None,
     };
-    let text = text.chars().take(1600).collect::<String>();
-    let mut notice = json!({"source":source,"phase":phase,"text":text});
+    let mut notice =
+        json!({"source":source,"phase":phase,"text":text.chars().take(1600).collect::<String>()});
     if preset == "codex" {
         notice["codex"] = json!({"turn":field(value,"turn_id"),"session":field(value,"session_id"),"transcript":field(value,"transcript_path")});
+        notice["codex"]["composer_prediction"] = json!(codex::is_prediction_hook(value));
+        // Extract from the full Stop payload before the bubble display limit.
+        if phase == "end"
+            && let Ok(reply) = serde_json::from_str::<Value>(text)
+            && let Some(suggestion) = reply["suggestion"].as_str()
+        {
+            notice["codex"]["suggestion"] =
+                json!(suggestion.trim().chars().take(1594).collect::<String>());
+        }
     }
     Some(notice)
 }
@@ -210,6 +219,13 @@ pub struct Bubbles {
     backdrop: Option<(Vec2, u32, Vec<[u8; 4]>)>,
     theme: Option<(Instant, Theme)>,
     codex: Codex,
+    predictions: VecDeque<PredictionTurn>,
+}
+
+struct PredictionTurn {
+    session: String,
+    turn: String,
+    suggestion_shown: bool,
 }
 
 impl Bubbles {
@@ -223,7 +239,42 @@ impl Bubbles {
         self.theme.expect("the system theme is available").1
     }
 
+    fn prediction_turn(&mut self, link: &Link) -> Option<&mut PredictionTurn> {
+        if let Some(index) = self
+            .predictions
+            .iter()
+            .position(|p| p.session == link.session && p.turn == link.turn)
+        {
+            return self.predictions.get_mut(index);
+        }
+        if !link.composer_prediction {
+            return None;
+        }
+        self.predictions.truncate(127);
+        self.predictions.push_front(PredictionTurn {
+            session: link.session.clone(),
+            turn: link.turn.clone(),
+            suggestion_shown: false,
+        });
+        self.predictions.front_mut()
+    }
+
     pub fn push(&mut self, mut notice: Notice) {
+        if notice.source == "Codex"
+            && let Some(link) = notice.codex.as_ref()
+            && (!link.turn.is_empty() || !link.session.is_empty())
+            && let Some(turn) = self.prediction_turn(link)
+        {
+            if turn.suggestion_shown || !matches!(notice.phase, Phase::End) {
+                return;
+            }
+            let Some(suggestion) = link.suggestion.as_deref().filter(|s| !s.is_empty()) else {
+                return;
+            };
+            turn.suggestion_shown = true;
+            notice.text = format!("下一步建议：{suggestion}");
+            notice.codex = None;
+        }
         if notice.source == "Codex"
             && serde_json::from_str::<Value>(&notice.text).is_ok_and(|value| {
                 value.as_object().is_some_and(|fields| {
@@ -600,7 +651,106 @@ fn blur_backdrop(source: Vec<[u8; 4]>, width: usize, height: usize, radius: usiz
 
 #[cfg(test)]
 mod tests {
-    use super::{Bubbles, Notice, Phase};
+    use super::{Bubbles, Notice, Phase, adapt};
+    use serde_json::{Value, json};
+
+    fn send_hook(bubbles: &mut Bubbles, mut event: Value, turn: &str) {
+        event["session_id"] = json!("test-session");
+        event["turn_id"] = json!(turn);
+        let wire = serde_json::to_vec(&adapt("codex", &event).unwrap()).unwrap();
+        bubbles.push(Notice::parse(&wire).unwrap());
+    }
+
+    #[test]
+    fn composer_prediction_only_shows_its_finished_suggestion() {
+        let mut bubbles = Bubbles::default();
+        let start = json!({"hook_event_name":"UserPromptSubmit", "transcript_path":null,
+            "prompt":"Predict the next input.\n\nReturn only JSON matching this schema: {\"type\":\"object\",\"properties\":{\"suggestion\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"suggestion\"]}."});
+        let stop = |reply: &str| json!({"hook_event_name":"Stop", "last_assistant_message":reply});
+        let interrupt = json!({"hook_event_name":"Interrupt"});
+        send_hook(&mut bubbles, start.clone(), "predict-1");
+        send_hook(&mut bubbles, start.clone(), "predict-2");
+        send_hook(
+            &mut bubbles,
+            json!({"hook_event_name":"UserPromptSubmit", "prompt":"查看预测功能"}),
+            "user",
+        );
+        send_hook(&mut bubbles, interrupt.clone(), "predict-2");
+        send_hook(&mut bubbles, interrupt.clone(), "predict-1");
+        let result = stop(r#"{"confidence_score":0.9,"suggestion":"  运行回归测试  "}"#);
+        send_hook(&mut bubbles, result.clone(), "predict-1");
+        send_hook(&mut bubbles, result, "predict-1");
+        send_hook(&mut bubbles, interrupt.clone(), "predict-1");
+        for (i, reply) in [
+            r#"{"suggestion":null}"#,
+            r#"{"suggestion":"   "}"#,
+            "invalid",
+            "",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let id = i.to_string();
+            send_hook(&mut bubbles, start.clone(), &id);
+            send_hook(&mut bubbles, stop(reply), &id);
+        }
+        send_hook(&mut bubbles, interrupt, "user");
+        let texts: Vec<_> = bubbles.waiting.iter().map(Notice::body).collect();
+        assert_eq!(
+            texts,
+            [
+                "任务开始了哦...",
+                "下一步建议：运行回归测试",
+                "任务已中断。"
+            ]
+        );
+    }
+
+    #[test]
+    fn prediction_json_is_scoped_to_the_sample_and_parsed_before_truncation() {
+        let mut bubbles = Bubbles::default();
+        let prompt =
+            r#"Predict the next message and return {"suggestion": "...", "confidence_score": 0.9}"#;
+        send_hook(
+            &mut bubbles,
+            json!({"hook_event_name":"UserPromptSubmit", "prompt":prompt,
+            "transcript_path":"user-rollout.jsonl"}),
+            "ordinary",
+        );
+        let reply = r#"{"suggestion":"an ordinary JSON reply"}"#;
+        send_hook(
+            &mut bubbles,
+            json!({"hook_event_name":"Stop","last_assistant_message":reply}),
+            "ordinary",
+        );
+        send_hook(
+            &mut bubbles,
+            json!({"hook_event_name":"UserPromptSubmit","transcript_path":null,"prompt":prompt}),
+            "sample",
+        );
+        let long_reply =
+            json!({"padding":" ".repeat(2000),"suggestion":"检查运行结果"}).to_string();
+        send_hook(
+            &mut bubbles,
+            json!({"hook_event_name":"Stop","last_assistant_message":long_reply}),
+            "sample",
+        );
+        send_hook(
+            &mut bubbles,
+            json!({"hook_event_name":"Stop","thread_source":"composer_predictions",
+            "last_assistant_message":r#"{"suggestion":"查看变更"}"#}),
+            "marked",
+        );
+        assert_eq!(
+            bubbles.waiting.iter().map(Notice::body).collect::<Vec<_>>(),
+            [
+                "任务开始了哦...",
+                reply,
+                "下一步建议：检查运行结果",
+                "下一步建议：查看变更"
+            ]
+        );
+    }
 
     #[test]
     fn empty_codex_suggestions_do_not_queue_a_bubble() {

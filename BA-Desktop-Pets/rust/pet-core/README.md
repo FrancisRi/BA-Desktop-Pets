@@ -1,4 +1,4 @@
-# BA Desktop Pets 2.0.0
+# BA Desktop Pets 2.0.1
 
 Windows x64 桌宠。完整解压便携包后运行 `BA Desktop Pets.exe`，或直接双击单文件发行包。设置和快捷菜单使用随包附带的 WinUI 3 界面。
 

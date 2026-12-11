@@ -1,4 +1,4 @@
-BA Desktop Pets 2.0.0
+BA Desktop Pets 2.0.1
 Copyright (C) 2026 FrancisRi.
 Application source code: GPL-3.0-only. See GPL-3.0-only.txt.
 

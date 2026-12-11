@@ -24,10 +24,10 @@
 
 ## 获取与运行
 
-在 [Releases](https://github.com/FrancisRi/BA-Desktop-Pets/releases/latest) 下载 Windows x64 发行包。本地打包产物位于 `build-rust-pet/packages/BA-Desktop-Pets-2.0.0/`。
+在 [Releases](https://github.com/FrancisRi/BA-Desktop-Pets/releases/latest) 下载 Windows x64 发行包。本地打包产物位于 `build-rust-pet/packages/BA-Desktop-Pets-2.0.1/`。
 
-- `BA-Desktop-Pets-2.0.0-x64.exe`：单文件版，双击运行，首次启动自动释放离线资源。
-- `BA-Desktop-Pets-2.0.0-portable-x64.zip`：便携版，完整解压后运行 `BA Desktop Pets.exe`。
+- `BA-Desktop-Pets-2.0.1-x64.exe`：单文件版，双击运行，首次启动自动释放离线资源。
+- `BA-Desktop-Pets-2.0.1-portable-x64.zip`：便携版，完整解压后运行 `BA Desktop Pets.exe`。
 - 对应的 `.sha256` 文件：用于核对下载文件的 SHA-256。
 
 也可以按下列步骤从源码构建。
@@ -110,6 +110,8 @@ MSAA 用在模型实际渲染的离屏缓冲，而非隐藏的主窗口；显卡
 「空闲停留时间」可设置最后一条消息在没有新消息时的显示时长，范围为 1–300 秒；0 为自动，沿用按消息长度停留 5–11 秒的规则。调整后立即生效并自动保存，后续新消息按原队列规则继续显示。
 
 点击「连接 Codex」后，在 Codex 的「设置 → Hooks」中审核并信任桌宠命令。Codex 支持开始、阶段说明、最终回复和中断，Claude Code 支持开始、最终回复和失败，Cursor 支持开始、公开助手回复和结束状态。便携版和单文件版均可接收消息。
+
+启用 Codex 的 Composer Predictions 后，桌宠在预测完成并收到建议时显示一条「下一步建议：…」。预测开始、取消或返回空建议时保持安静。
 
 ## 模型库与删除
 

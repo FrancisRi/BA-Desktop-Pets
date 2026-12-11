@@ -43,7 +43,7 @@
 ./build.ps1 -Test -Offline
 python ./rust/pet-core/tests/windows_smoke.py './build-rust-pet/product/BA Desktop Pets.exe'
 ./package.ps1 -Offline -SkipBuild
-python ./rust/pet-core/tests/windows_smoke.py ./build-rust-pet/packages/BA-Desktop-Pets-2.0.0/BA-Desktop-Pets-2.0.0-x64.exe
+python ./rust/pet-core/tests/windows_smoke.py ./build-rust-pet/packages/BA-Desktop-Pets-2.0.1/BA-Desktop-Pets-2.0.1-x64.exe
 python ./rust/pet-core/tests/windows_motion.py './build-rust-pet/product/BA Desktop Pets.exe'
 python ./rust/pet-core/tests/windows_menu.py './build-rust-pet/product/BA Desktop Pets.exe'
 ```
