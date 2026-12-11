@@ -1,8 +1,7 @@
 # BA Desktop Pets 2.0.1
 
-- 适配 Codex Composer Predictions，预测开始和中断时不显示任务状态气泡。
-- 预测完成并返回非空建议后显示「下一步建议：…」，按会话和轮次去重。
-- 空建议与无效预测结果保持安静，支持较长的 JSON 结果。
+- 过滤 Codex Composer Predictions 的后台预测事件，避免误报任务开始和中断。
+- 移除预测建议气泡，正常任务继续播报状态、过程与最终回复。
 
 # BA Desktop Pets 2.0.0
 

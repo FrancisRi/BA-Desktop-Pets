@@ -21,7 +21,6 @@ pub struct Link {
     pub session: String,
     pub transcript: PathBuf,
     pub composer_prediction: bool,
-    pub suggestion: Option<String>,
 }
 
 pub fn is_prediction_hook(value: &Value) -> bool {
