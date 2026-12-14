@@ -451,6 +451,54 @@ impl Model {
         boxes
     }
 
+    pub(crate) fn idle_floor_points(&self, clip: usize) -> Vec<Vec3> {
+        let pose = self.pose(Some((clip, 0.0)));
+        let mut body = Bounds::empty();
+        for (surface, bounds) in self.surfaces.iter().zip(&pose.part_bounds) {
+            if surface.body_mesh && bounds.valid() {
+                body.include(*bounds);
+            }
+        }
+        if !body.valid() {
+            return Vec::new();
+        }
+        // Keep the lower body of a fixed resting pose. Animation props and
+        // fictitious AABB corners must not reserve space below the feet.
+        let ceiling = body.min.y + (body.max.y - body.min.y) * 0.25;
+        let normalized = 2.3 / (self.bounds.max.y - self.bounds.min.y).max(0.0001);
+        let minimum_area_squared = 1.0e-16 / normalized.powi(4);
+        let mut points = Vec::new();
+        for (index, surface) in self.surfaces.iter().enumerate() {
+            if !surface.body_mesh || !pose.visible[index] {
+                continue;
+            }
+            let positions = &pose.positions[index];
+            for triangle in &surface.triangles {
+                let vertices = triangle.map(|i| positions[i as usize]);
+                if (vertices[1] - vertices[0])
+                    .cross(vertices[2] - vertices[0])
+                    .length_squared()
+                    <= minimum_area_squared
+                {
+                    continue;
+                }
+                for position in vertices {
+                    if !position.is_finite() || position.y > ceiling {
+                        continue;
+                    }
+                    points.push(position);
+                }
+            }
+        }
+        points.sort_unstable_by(|a, b| {
+            a.x.total_cmp(&b.x)
+                .then(a.y.total_cmp(&b.y))
+                .then(a.z.total_cmp(&b.z))
+        });
+        points.dedup();
+        points
+    }
+
     pub fn body_width_ratio(&self) -> f32 {
         self.body_width_ratio
     }

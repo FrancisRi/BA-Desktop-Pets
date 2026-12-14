@@ -114,14 +114,23 @@ pub(super) fn drag_anchor(
     for _ in 0..5 {
         let Some(bounds) = outline(point) else { break };
         let min = desktop.min + (point - bounds.min).max(Vec2::ZERO);
-        let extent = (bounds.max - point).max(Vec2::ZERO);
+        // Feet can sit above the reference origin of an imported rest pose.
+        // Keep that signed offset so they can still reach the floor.
+        let extent = Vec2::new((bounds.max.x - point.x).max(0.0), bounds.max.y - point.y);
         let right = desktop.max.x - extent.x;
         let next = areas
             .iter()
             .filter_map(|area| {
                 let low = min.max(area.min);
                 let high = Vec2::new(right.min(area.max.x), area.max.y - extent.y);
-                low.cmple(high).all().then(|| desired.clamp(low, high))
+                low.cmple(high).all().then(|| {
+                    let target = if desired.y >= area.max.y {
+                        Vec2::new(desired.x, high.y)
+                    } else {
+                        desired
+                    };
+                    target.clamp(low, high)
+                })
             })
             .min_by(|a, b| {
                 a.distance_squared(desired)
@@ -173,7 +182,12 @@ impl PresentationPlacement {
         if let Some((_, position)) = self.cached.filter(|(cached, _)| Some(*cached) == key) {
             return position;
         }
-        if areas.iter().any(|area| area.contains(anchor)) {
+        if areas.iter().any(|area| {
+            anchor.x >= area.min.x
+                && anchor.x <= area.max.x
+                && anchor.y >= area.min.y
+                && anchor.y <= area.max.y + 1.0
+        }) {
             let yaw = stable_yaw.unwrap_or(render_yaw);
             anchor = drag_anchor(areas, anchor, |point| {
                 motion.placement_outline(point, playback, yaw)
@@ -249,6 +263,77 @@ pub(super) fn crop_to_screens(pixels: &mut [u8], surface: WorkArea, areas: &[Wor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_resting_feet_can_reach_the_taskbar_clearance() {
+        use ba_desktop_pets_core::{DesktopView, Model, Outline, View};
+        let directory = std::env::var_os("BA_DESKTOP_PETS_FLOOR_MODEL_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+            });
+        let areas = [box_at(0.0, 0.0, 2560.0, 1390.0)];
+        let limits = [box_at(0.0, 0.0, 2560.0, 1382.0)];
+        let mut failures = Vec::new();
+        let mut count = 0;
+        for entry in std::fs::read_dir(directory).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("glb") {
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy();
+            let model = Model::load(&std::fs::read(&path).unwrap()).unwrap();
+            for mode in [Mode::Cafe, Mode::Battle, Mode::Formation] {
+                let playback = Playback::new(&model, mode, 1);
+                for zoom in [0.45, 1.1664001, 1.65] {
+                    let wanted = Vec2::new(1700.0, limits[0].max.y);
+                    let mut motion = Motion::new(wanted, 1).with_model_bounds(&model);
+                    motion.zoom = zoom;
+                    motion.desktop_view(DesktopView::new(&areas, wanted, zoom));
+                    motion.measure_placement(&model, &playback);
+                    let at = PresentationPlacement::default()
+                        .anchor(&limits, &motion, &playback, wanted, 0.0);
+                    let camera = DesktopView::new(&areas, at, zoom).unwrap();
+                    let pose = model.pose(playback.idle_clip().map(|clip| (clip, 0.0)));
+                    let view = View {
+                        desktop: Some(camera),
+                        pitch: -5.0_f32.to_radians(),
+                        outline: Outline::Mesh(0.9),
+                        ..View::default()
+                    };
+                    let mut pixels = Vec::new();
+                    let (projection, side) = model
+                        .render_pose_fit(&pose, view, camera.surface_size(), &mut pixels)
+                        .unwrap();
+                    let origin = camera.surface_origin(side) + projection.offset;
+                    crop_to_screens(
+                        &mut pixels,
+                        WorkArea {
+                            min: origin,
+                            max: origin + Vec2::splat(side as f32),
+                        },
+                        &limits,
+                    );
+                    let bottom = pixels
+                        .chunks_exact(side as usize * 4)
+                        .rposition(|row| row.chunks_exact(4).any(|p| p[3] >= 16))
+                        .unwrap();
+                    let gap = areas[0].max.y
+                        - (camera.surface_origin(side).y
+                            + projection.offset.y
+                            + bottom as f32
+                            + 1.0);
+                    count += 1;
+                    if !(5.0..=12.0).contains(&gap) {
+                        failures.push(format!("{name} {mode:?} {zoom}: gap {gap}"));
+                    }
+                }
+            }
+        }
+        println!("Checked {count} model/mode/zoom combinations");
+        assert!(count > 0);
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
 
     #[test]
     fn ibuki_can_turn_at_the_right_edge_without_its_tail_moving_the_body() {
@@ -453,6 +538,12 @@ mod tests {
         let uneven = [areas[0], box_at(100.0, 0.0, 100.0, 150.0)];
         let fitted = drag_anchor(&uneven, Vec2::new(50.0, 98.0), outline);
         assert!((fitted.y - 95.0 / 1.05).abs() < 0.001);
+        for y in [100.0, 110.0, 140.0] {
+            let fitted = drag_anchor(&areas, Vec2::new(50.0, y), |point| {
+                Some(box_at(point.x - 15.0, point.y - 30.0, 30.0, 25.0))
+            });
+            assert_eq!(fitted, Vec2::new(50.0, 105.0));
+        }
     }
 
     #[test]

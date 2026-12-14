@@ -2,7 +2,7 @@ use crate::crowd::{Steering, WalkStep};
 use crate::desktop_route::{clears_peer, next_waypoint};
 use crate::model::{Bounds, BrakeProfile, Model};
 use crate::{Action, DesktopView, Event, Mode, Playback};
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, Debug)]
@@ -169,7 +169,7 @@ pub struct Motion {
     id: u64,
     ground: Option<DesktopView>,
     resting_bounds: Option<Bounds>,
-    placement_boxes: Vec<(usize, Vec<Bounds>)>,
+    placement_boxes: Vec<(usize, Vec<Bounds>, Vec<Vec3>)>,
     steering: Steering,
     follow_cursor: Option<Vec2>,
     follow_input: Option<Vec2>,
@@ -250,7 +250,13 @@ impl Motion {
         self.placement_boxes = playback
             .placement_clips()
             .into_iter()
-            .map(|clip| (clip, model.idle_placement_boxes(clip)))
+            .map(|clip| {
+                (
+                    clip,
+                    model.idle_placement_boxes(clip),
+                    model.idle_floor_points(clip),
+                )
+            })
             .collect();
     }
 
@@ -400,14 +406,19 @@ impl Motion {
     ) -> Option<WorkArea> {
         let (view, resting) = self.ground.zip(self.resting_bounds)?;
         let idle = playback.idle_clip();
-        let boxes = self
+        let geometry = self
             .placement_boxes
             .iter()
-            .find(|(clip, boxes)| Some(*clip) == idle && !boxes.is_empty())
-            .map_or(std::slice::from_ref(&resting), |(_, boxes)| boxes);
+            .find(|(clip, boxes, _)| Some(*clip) == idle && !boxes.is_empty());
+        let boxes = geometry.map_or(std::slice::from_ref(&resting), |(_, boxes, _)| boxes);
         let mut outline = view.project_outline(position, resting, boxes, yaw);
         outline.min -= Vec2::splat(2.0);
         outline.max += Vec2::splat(2.0);
+        if let Some((_, _, points)) = geometry {
+            if let Some(bottom) = view.project_floor(position, resting, points, yaw) {
+                outline.max.y = bottom;
+            }
+        }
         Some(outline)
     }
 

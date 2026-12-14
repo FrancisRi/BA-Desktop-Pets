@@ -1308,13 +1308,15 @@ impl Desktop {
                 }
             }
             "uniform_size" => {
-                let size = row.map_or(1.0, |row| self.profile.characters[row].zoom);
-                for row in &mut self.profile.characters {
-                    row.zoom = size;
-                }
-                for actor in &mut self.actors {
-                    actor.motion.zoom = size;
-                    actor.surface_crop = None;
+                if let Some(first) = self.actors.first() {
+                    let size = first.motion.zoom;
+                    for row in &mut self.profile.characters {
+                        row.zoom = size;
+                    }
+                    for actor in &mut self.actors {
+                        actor.motion.zoom = size;
+                        actor.surface_crop = None;
+                    }
                 }
             }
             "preview_bubble" => self.bubbles.push(Notice::preview()),

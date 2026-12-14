@@ -177,6 +177,29 @@ impl DesktopView {
         Vec2::new(delta.x, delta.z)
     }
 
+    pub(crate) fn project_floor(
+        self,
+        anchor: Vec2,
+        reference: Bounds,
+        points: &[Vec3],
+        yaw: f32,
+    ) -> Option<f32> {
+        let view = Self {
+            foot: anchor,
+            ..self
+        };
+        let pitch = -5.0_f32.to_radians();
+        let orientation = Quat::from_rotation_x(pitch) * Quat::from_rotation_y(yaw);
+        let size = view.surface_size();
+        let camera = Perspective::new(view, reference, orientation, pitch, size as f32, 1.0);
+        let origin = view.surface_origin(size);
+        points
+            .iter()
+            .map(|&point| camera.project(point).0.y + origin.y)
+            .filter(|point| point.is_finite())
+            .reduce(f32::max)
+    }
+
     pub(crate) fn screen_vector(self, at: Vec2, offset: Vec2) -> Vec2 {
         let camera = self.camera();
         let ground = camera.plane_at(at, 0.0);
