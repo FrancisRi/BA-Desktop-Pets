@@ -98,6 +98,29 @@ impl PoseSampler {
         elapsed: f32,
         outline: bool,
     ) -> Pose {
+        self.sample_frame(model, request, elapsed, outline, true)
+    }
+
+    /// The desktop camera uses fixed model bounds. Only visibility is needed
+    /// from the deformed triangles, so per-part pose bounds are left empty.
+    pub fn sample_desktop(
+        &mut self,
+        model: &Model,
+        request: PresentationPose,
+        elapsed: f32,
+        outline: bool,
+    ) -> Pose {
+        self.sample_frame(model, request, elapsed, outline, false)
+    }
+
+    fn sample_frame(
+        &mut self,
+        model: &Model,
+        request: PresentationPose,
+        elapsed: f32,
+        outline: bool,
+        measure: bool,
+    ) -> Pose {
         let clip = request.sample.map(|sample| (sample.clip, sample.seconds));
         let mut frame = model.node_frame(clip);
         frame.held = request.held;
@@ -123,7 +146,7 @@ impl PoseSampler {
         if let Some(previous) = &self.frozen {
             model.blend_nodes(previous, &mut frame, self.elapsed / self.duration);
         }
-        let pose = model.build_pose(&frame.nodes, frame.clip, outline);
+        let pose = model.pose_from_nodes(&frame.nodes, frame.clip, outline, measure);
         self.displayed = Some(frame);
         pose
     }
@@ -165,7 +188,6 @@ pub(crate) enum Alpha {
 pub(crate) struct Vertex {
     pub position: Vec3,
     pub normal: Vec3,
-    skinning: Option<([u16; 8], [f32; 8])>,
     pub uv: Vec2,
     pub color: Vec4,
 }
@@ -173,7 +195,8 @@ pub(crate) struct Vertex {
 pub(crate) struct Texture {
     pub width: usize,
     pub height: usize,
-    pub pixels: Vec<[u8; 4]>,
+    pixels: std::sync::OnceLock<Vec<u8>>,
+    backup: Vec<u8>,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -344,17 +367,7 @@ impl Model {
                 };
                 if let Some(i) = skin {
                     let joints = model.skins[i].joints.len();
-                    if surface
-                        .points
-                        .iter()
-                        .filter_map(|point| point.skinning)
-                        .any(|(indices, weights)| {
-                            indices
-                                .into_iter()
-                                .zip(weights)
-                                .any(|(joint, weight)| weight > 0.0 && joint as usize >= joints)
-                        })
-                    {
+                    if surface.used_joints.iter().any(|&index| index >= joints) {
                         return Err("Invalid vertex joint index.".into());
                     }
                 }
@@ -497,6 +510,23 @@ impl Model {
         });
         points.dedup();
         points
+    }
+
+    /// The GPU already owns a full copy. Keep a lossless in-memory backup
+    /// so software fallback still works if the original GLB was moved.
+    pub fn compact_uploaded_textures(&mut self) {
+        for texture in &mut self.textures {
+            if let Some(pixels) = texture.pixels.get()
+                && pixels.len() >= 65536
+                && texture.backup.is_empty()
+            {
+                let backup = miniz_oxide::deflate::compress_to_vec(pixels, 1);
+                if backup.len() < pixels.len() / 2 {
+                    texture.backup = backup;
+                    texture.pixels.take();
+                }
+            }
+        }
     }
 
     pub fn body_width_ratio(&self) -> f32 {
@@ -795,6 +825,16 @@ impl Model {
     }
 
     fn build_pose(&self, nodes: &[NodePose], clip: Option<usize>, hull: bool) -> Pose {
+        self.pose_from_nodes(nodes, clip, hull, true)
+    }
+
+    fn pose_from_nodes(
+        &self,
+        nodes: &[NodePose],
+        clip: Option<usize>,
+        hull: bool,
+        measure: bool,
+    ) -> Pose {
         let world = self.world_transforms(nodes);
         let palettes: Vec<Vec<_>> = self
             .skins
@@ -893,18 +933,19 @@ impl Model {
             } else {
                 Vec::new()
             };
+            let active_morphs: Vec<_> = surface
+                .morphs
+                .iter()
+                .zip(morphs)
+                .filter(|&(_, &weight)| weight != 0.0)
+                .collect();
             let positions: Vec<_> = surface
                 .points
                 .iter()
                 .enumerate()
                 .map(|(index, vertex)| {
                     let mut p = vertex.position;
-                    for (deltas, weight) in surface
-                        .morphs
-                        .iter()
-                        .zip(morphs)
-                        .filter(|&(_, &weight)| weight != 0.0)
-                    {
+                    for &(deltas, weight) in &active_morphs {
                         p += deltas[index] * *weight;
                     }
                     let (transform, strength) = surface
@@ -936,6 +977,9 @@ impl Model {
                     continue;
                 }
                 area = true;
+                if !measure {
+                    break;
+                }
                 for point in [a, b, c] {
                     bounds.min = bounds.min.min(point);
                     bounds.max = bounds.max.max(point);
@@ -1548,6 +1592,9 @@ fn read_surface(
     let mut weights_second = reader.read_weights(1).map(|values| values.into_f32());
 
     let mut points = Vec::with_capacity(count);
+    // Raw joint weights are only needed while deduplicating influence groups.
+    // Keep them out of the vertex array visited on every animation frame.
+    let mut skinning = Vec::with_capacity(count);
     for position in positions.into_iter().map(Vec3::from_array) {
         if !position.is_finite() {
             return Err("A mesh contains a non-finite vertex position.".into());
@@ -1558,10 +1605,8 @@ fn read_surface(
                 + Vec2::from_angle(transform.rotation())
                     .rotate(uv * Vec2::from_array(transform.scale()));
         }
-        points.push(Vertex {
-            position,
-            normal: Vec3::ZERO,
-            skinning: next(&mut joints)
+        skinning.push(
+            next(&mut joints)
                 .zip(next(&mut weights))
                 .map(|(first, weights)| {
                     let mut indices = [0; 8];
@@ -1576,6 +1621,10 @@ fn read_surface(
                     }
                     (indices, combined)
                 }),
+        );
+        points.push(Vertex {
+            position,
+            normal: Vec3::ZERO,
             uv,
             color: next(&mut colors).map(Vec4::from_array).unwrap_or(Vec4::ONE),
         });
@@ -1606,7 +1655,7 @@ fn read_surface(
     referenced.dedup();
     let mut used_joints: Vec<_> = referenced
         .iter()
-        .filter_map(|&index| points[index].skinning)
+        .filter_map(|&index| skinning[index])
         .flat_map(|(joints, weights)| joints.into_iter().zip(weights))
         .filter_map(|(joint, weight)| (weight > 0.0).then_some(joint as usize))
         .collect();
@@ -1653,10 +1702,10 @@ fn read_surface(
     let vertex_groups = if skin.is_none() {
         Vec::new()
     } else {
-        points
+        referenced
             .iter()
-            .map(|point| {
-                let (joints, weights) = point.skinning?;
+            .map(|&index| {
+                let (joints, weights) = skinning[index]?;
                 let mut influences: Vec<_> = joints
                     .into_iter()
                     .zip(weights)
@@ -1827,7 +1876,7 @@ fn triangulate(indices: &[u32], mode: Mode) -> Vec<[u32; 3]> {
 
 impl Texture {
     fn decode(image: gltf::image::Data) -> Result<Self> {
-        let pixels = match image.format {
+        let pixels: Vec<[u8; 4]> = match image.format {
             Format::R8 => image.pixels.iter().map(|&v| [v, v, v, 255]).collect(),
             Format::R8G8 => image
                 .pixels
@@ -1882,7 +1931,19 @@ impl Texture {
         Ok(Self {
             width: image.width as usize,
             height: image.height as usize,
-            pixels,
+            pixels: std::sync::OnceLock::from(pixels.into_flattened()),
+            backup: Vec::new(),
+        })
+    }
+
+    pub(crate) fn pixels(&self) -> &[u8] {
+        self.pixels.get_or_init(|| {
+            // Only a buffer generated above can reach this branch.
+            miniz_oxide::inflate::decompress_to_vec_with_limit(
+                &self.backup,
+                self.width * self.height * 4,
+            )
+            .expect("in-memory texture backup must round-trip")
         })
     }
 
@@ -1894,7 +1955,8 @@ impl Texture {
     ) -> Vec4 {
         let x = (wrap(uv.x, horizontal) * self.width as f32) as usize;
         let y = (wrap(uv.y, vertical) * self.height as f32) as usize;
-        let rgba = self.pixels[y.min(self.height - 1) * self.width + x.min(self.width - 1)];
+        let rgba = self.pixels().as_chunks::<4>().0
+            [y.min(self.height - 1) * self.width + x.min(self.width - 1)];
         Vec4::from_array(rgba.map(|v| f32::from(v) / 255.0))
     }
 }
@@ -1908,5 +1970,20 @@ fn wrap(value: f32, mode: WrappingMode) -> f32 {
         WrappingMode::ClampToEdge => value.clamp(0.0, 1.0),
         WrappingMode::Repeat => value.rem_euclid(1.0),
         WrappingMode::MirroredRepeat => 1.0 - (1.0 - value.rem_euclid(2.0)).abs(),
+    }
+}
+
+#[cfg(test)]
+mod texture_backup_tests {
+    use super::*;
+    #[test]
+    fn uploaded_textures_recover_losslessly_for_software_rendering() {
+        let mut model = Model::load(include_bytes!("../../../assets/Reisa.glb")).unwrap();
+        let before: Vec<_> = model.textures.iter().map(|t| t.pixels().to_vec()).collect();
+        model.compact_uploaded_textures();
+        assert!(model.textures.iter().any(|t| t.pixels.get().is_none()));
+        for (texture, pixels) in model.textures.iter().zip(before) {
+            assert_eq!(texture.pixels(), pixels.as_slice());
+        }
     }
 }

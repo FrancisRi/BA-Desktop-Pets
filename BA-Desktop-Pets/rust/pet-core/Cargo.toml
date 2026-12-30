@@ -1,6 +1,6 @@
 [package]
 name = "ba-desktop-pets-core"
-version = "2.0.1"
+version = "2.0.2"
 license = "GPL-3.0-only"
 authors = ["FrancisRi"]
 description = "BA Desktop Pets native desktop companion"
@@ -12,6 +12,7 @@ default-run = "ba-desktop-pets-core"
 [dependencies]
 glam = "=0.30.9"
 gltf = { version = "=1.4.1", default-features = false, features = ["extras", "import", "names", "utils", "KHR_materials_unlit", "KHR_texture_transform"] }
+miniz_oxide = "=0.8.9"
 png = "=0.18.1"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
@@ -27,6 +28,9 @@ windows = { version = "=0.62.2", features = [
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Dwm",

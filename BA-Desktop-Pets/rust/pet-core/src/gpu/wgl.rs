@@ -133,6 +133,26 @@ impl WindowContext {
         Ok((owner, gl))
     }
 
+    pub(super) fn extension(&self, name: &CStr) -> Result<usize, String> {
+        valid_address(unsafe { wglGetProcAddress(s(name)) })
+            .ok_or_else(|| format!("Missing {name:?}"))
+    }
+
+    pub(super) fn supports_dx11(&self) -> bool {
+        type Extensions = unsafe extern "system" fn(HDC) -> *const i8;
+        let Ok(addr) = self.extension(c"wglGetExtensionsStringARB") else {
+            return false;
+        };
+        unsafe {
+            let list = std::mem::transmute::<usize, Extensions>(addr)(self.dc);
+            !list.is_null()
+                && CStr::from_ptr(list)
+                    .to_bytes()
+                    .split(|&b| b == b' ')
+                    .any(|ext| ext == b"WGL_NV_DX_interop2")
+        }
+    }
+
     pub(super) fn make_current(&self) -> Result<(), String> {
         if unsafe { wglGetCurrentContext() } != self.context {
             unsafe { wglMakeCurrent(self.dc, self.context) }.map_err(|error| error.to_string())?;

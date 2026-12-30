@@ -208,6 +208,13 @@ pub(super) fn supported_columns(pixels: &[u8], width: usize, bounds: WorkArea) -
             .take(4)
             .count()
     };
+    column_edges(bounds, coverage)
+}
+
+pub(super) fn column_edges(
+    bounds: WorkArea,
+    coverage: impl Fn(usize) -> usize + Copy,
+) -> (f32, f32) {
     let columns = bounds.min.x as usize..bounds.max.x as usize;
     let left = connected_edge(columns.clone(), coverage).map_or(bounds.min.x, |x| x as f32);
     let right = connected_edge(columns.rev(), coverage).map_or(bounds.max.x, |x| x as f32 + 1.0);
@@ -243,21 +250,25 @@ pub(super) fn crop_to_screens(pixels: &mut [u8], surface: WorkArea, areas: &[Wor
     }
     let width = (surface.max.x - surface.min.x) as usize;
     for (row, pixels) in pixels.chunks_exact_mut(width * 4).enumerate() {
-        let y = surface.min.y + row as f32;
-        let mut previous = 0;
-        // Work areas arrive in left-to-right order so overlapping spans merge.
-        for area in areas {
-            if y >= area.min.y && y < area.max.y {
-                let left = ((area.min.x - surface.min.x) as usize).min(width);
-                let right = ((area.max.x - surface.min.x) as usize).min(width);
-                if left > previous {
-                    pixels[previous * 4..left * 4].fill(0);
-                }
-                previous = previous.max(right);
-            }
-        }
-        pixels[previous * 4..].fill(0);
+        crop_row(pixels, surface.min.x, surface.min.y + row as f32, areas);
     }
+}
+
+pub(super) fn crop_row(pixels: &mut [u8], x: f32, y: f32, areas: &[WorkArea]) {
+    let width = pixels.len() / 4;
+    let mut previous = 0;
+    // Work areas arrive in left-to-right order so overlapping spans merge.
+    for area in areas {
+        if y >= area.min.y && y < area.max.y {
+            let left = ((area.min.x - x) as usize).min(width);
+            let right = ((area.max.x - x) as usize).min(width);
+            if left > previous {
+                pixels[previous * 4..left * 4].fill(0);
+            }
+            previous = previous.max(right);
+        }
+    }
+    pixels[previous * 4..].fill(0);
 }
 
 #[cfg(test)]

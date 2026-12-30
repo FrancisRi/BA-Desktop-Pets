@@ -3,6 +3,7 @@
 import ctypes
 from ctypes import wintypes
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -92,6 +93,8 @@ def check(binary, root, model, mode, zoom, cancel):
     try:
         surface, _ = wait_for(lambda: top_window(title="Motion regression", owner=pet.pid,
                                                   class_name="BaDesktopPetsWindow"))
+        if os.environ.get("BA_DESKTOP_PETS_BACKEND") == "dcomp":
+            assert user.GetWindowLongW(surface, -20) & 0x00200000, "Unexpected layered fallback"
         monitor = MonitorInfo(size=ctypes.sizeof(MonitorInfo))
         assert user.GetMonitorInfoW(user.MonitorFromWindow(surface, 2), ctypes.byref(monitor))
         starting_position = wait_for(saved_position)

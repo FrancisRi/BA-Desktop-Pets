@@ -24,10 +24,10 @@
 
 ## 获取与运行
 
-在 [Releases](https://github.com/FrancisRi/BA-Desktop-Pets/releases/latest) 下载 Windows x64 发行包。本地打包产物位于 `build-rust-pet/packages/BA-Desktop-Pets-2.0.1/`。
+在 [Releases](https://github.com/FrancisRi/BA-Desktop-Pets/releases/latest) 下载 Windows x64 发行包。本地打包产物位于 `build-rust-pet/packages/BA-Desktop-Pets-2.0.2/`。
 
-- `BA-Desktop-Pets-2.0.1-x64.exe`：单文件版，双击运行，首次启动自动释放离线资源。
-- `BA-Desktop-Pets-2.0.1-portable-x64.zip`：便携版，完整解压后运行 `BA Desktop Pets.exe`。
+- `BA-Desktop-Pets-2.0.2-x64.exe`：单文件版，双击运行，首次启动自动释放离线资源。
+- `BA-Desktop-Pets-2.0.2-portable-x64.zip`：便携版，完整解压后运行 `BA Desktop Pets.exe`。
 - 对应的 `.sha256` 文件：用于核对下载文件的 SHA-256。
 
 也可以按下列步骤从源码构建。
@@ -104,6 +104,8 @@ MSAA 用在模型实际渲染的离屏缓冲，而非隐藏的主窗口；显卡
 ## Agent 消息气泡
 
 在设置窗口左侧选择「Agent 消息」，可以一键连接 Codex、Claude Code 或 Cursor，也可以复制通用命令接入其他工具。「发送测试消息」可检查气泡，底色不透明度和背景模糊可实时调节。气泡以模型显示名为标题，默认位于最先启用的角色上方 8 个逻辑像素，鼠标可穿透。
+
+「背景模糊」控制 Windows 实时模糊的强度（0–24）。调到 0 可关闭模糊并保留透明度。系统不支持模糊时会使用普通透明背景。低不透明度下，标题和正文会分别根据背景明暗调整字色。高对比度模式使用系统配色和不透明底色。
 
 在「模型管理」中选中模型后点「重命名」，也可以从模型的右键菜单重命名。显示名会保存在模型列表中，原 GLB 文件名保持原样。
 

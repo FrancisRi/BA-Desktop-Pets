@@ -1,6 +1,8 @@
+use super::{frame::SurfaceCrop, notifications::Notice};
 use glam::Vec2;
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     ffi::c_void,
     mem::size_of,
     ptr, slice,
@@ -84,8 +86,17 @@ pub struct Event {
 
 thread_local! {
     static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
-    static NOTICES: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+    static NOTICES: RefCell<VecDeque<Notice>> = const { RefCell::new(VecDeque::new()) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn test_desktop() -> std::sync::MutexGuard<'static, ()> {
+    static CLASS: std::sync::Once = std::sync::Once::new();
+    static DESKTOP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = DESKTOP.lock().unwrap();
+    CLASS.call_once(|| register().unwrap());
+    guard
 }
 
 pub fn register() -> windows::core::Result<()> {
@@ -109,10 +120,14 @@ pub fn register() -> windows::core::Result<()> {
 }
 
 pub fn new_window(title: &str) -> windows::core::Result<HWND> {
+    window_with_style(title, WS_EX_LAYERED)
+}
+
+fn window_with_style(title: &str, style: WINDOW_EX_STYLE) -> windows::core::Result<HWND> {
     let title = wide(title);
     unsafe {
         CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            style | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             w!("BaDesktopPetsWindow"),
             PCWSTR(title.as_ptr()),
             WS_POPUP,
@@ -131,6 +146,7 @@ pub fn new_window(title: &str) -> windows::core::Result<HWND> {
 pub struct FrameTimer {
     window: HWND,
     high_resolution: Option<PresentationTimer>,
+    idle: Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -183,7 +199,7 @@ struct PresentationTimer {
 }
 
 impl PresentationTimer {
-    fn schedule(&self, resync: bool) -> windows::core::Result<()> {
+    fn schedule(&self, resync: bool, idle: bool) -> windows::core::Result<()> {
         let mut now = 0;
         unsafe { QueryPerformanceCounter(&mut now)? };
         if resync {
@@ -214,7 +230,11 @@ impl PresentationTimer {
         } else {
             now.max(self.deadline.get())
         };
-        let deadline = self.cadence.get().next(after);
+        let deadline = if idle {
+            now + self.frequency / 10
+        } else {
+            self.cadence.get().next(after)
+        };
         self.deadline.set(deadline);
         let due = -((deadline - now) * 10_000_000 / self.frequency).max(1);
         unsafe { SetWaitableTimer(self.handle, &due, 0, None, None, false) }
@@ -243,10 +263,11 @@ impl FrameTimer {
                 }),
                 deadline: Cell::new(0),
             };
-            if timer.schedule(true).is_ok() {
+            if timer.schedule(true, false).is_ok() {
                 return Ok(Self {
                     window,
                     high_resolution: Some(timer),
+                    idle: Cell::new(false),
                 });
             }
             unsafe {
@@ -259,13 +280,29 @@ impl FrameTimer {
         Ok(Self {
             window,
             high_resolution: None,
+            idle: Cell::new(false),
         })
+    }
+
+    // No models are being presented. Keep the message queue live and
+    // poll background work at 10 Hz until a model is activated again.
+    pub fn set_idle(&self, idle: bool) -> windows::core::Result<()> {
+        if self.idle.replace(idle) == idle {
+            return Ok(());
+        }
+        if let Some(timer) = &self.high_resolution {
+            timer.schedule(true, idle)?;
+        } else if unsafe { SetTimer(Some(self.window), 1, if idle { 100 } else { 16 }, None) } == 0
+        {
+            return Err(windows::core::Error::from_thread());
+        }
+        Ok(())
     }
 
     pub fn resync(&self) -> windows::core::Result<()> {
         self.high_resolution
             .as_ref()
-            .map_or(Ok(()), |timer| timer.schedule(true))
+            .map_or(Ok(()), |timer| timer.schedule(true, self.idle.get()))
     }
 }
 
@@ -291,7 +328,7 @@ pub fn events(timer: &FrameTimer) -> windows::core::Result<Option<Vec<Event>>> {
             ) {
                 WAIT_FAILED => return Err(windows::core::Error::from_thread()),
                 WAIT_OBJECT_0 => {
-                    timing.schedule(false)?;
+                    timing.schedule(false, timer.idle.get())?;
                     return Ok(Some(vec![Event {
                         window: timer.window,
                         code: WM_TIMER,
@@ -381,17 +418,13 @@ fn receive_notice(argument: LPARAM) -> LRESULT {
         return LRESULT(0);
     }
     let bytes = unsafe { slice::from_raw_parts(packet.lpData.cast::<u8>(), length) };
-    NOTICES.with(|notices| {
-        let mut notices = notices.borrow_mut();
-        if notices.len() >= 128 {
-            return LRESULT(0);
-        }
-        notices.push(bytes.to_vec());
-        LRESULT(1)
-    })
+    let Some(notice) = Notice::parse(bytes) else {
+        return LRESULT(0);
+    };
+    NOTICES.with(|notices| LRESULT(notice.enqueue(&mut notices.borrow_mut()) as isize))
 }
 
-pub fn take_notices() -> Vec<Vec<u8>> {
+pub fn take_notices() -> VecDeque<Notice> {
     NOTICES.with(|notices| std::mem::take(&mut *notices.borrow_mut()))
 }
 
@@ -713,6 +746,43 @@ impl Surface {
         })
     }
 
+    pub(super) fn composition(title: &str) -> windows::core::Result<Self> {
+        Ok(Self {
+            window: window_with_style(title, WS_EX_NOREDIRECTIONBITMAP)?,
+            frame: None,
+            visible: false,
+        })
+    }
+
+    pub(super) fn visible(&self) -> bool {
+        self.visible
+    }
+
+    pub(super) fn show_at(
+        &mut self,
+        at: glam::IVec2,
+        size: glam::IVec2,
+    ) -> windows::core::Result<()> {
+        unsafe {
+            let flags = if self.visible {
+                SWP_NOZORDER
+            } else {
+                SWP_SHOWWINDOW
+            };
+            SetWindowPos(
+                self.window,
+                Some(HWND_TOPMOST),
+                at.x,
+                at.y,
+                size.x,
+                size.y,
+                flags | SWP_NOACTIVATE,
+            )?;
+        }
+        self.visible = true;
+        Ok(())
+    }
+
     pub fn set_click_through(&self) {
         unsafe {
             SetWindowLongW(
@@ -778,6 +848,33 @@ impl Surface {
         top_left: Vec2,
         paint: impl FnOnce(&mut [u8]),
     ) -> windows::core::Result<()> {
+        self.paint_layer(width, height, top_left, 255, HWND_TOPMOST, paint)
+    }
+
+    pub(super) fn paint_layer(
+        &mut self,
+        width: u32,
+        height: u32,
+        top_left: Vec2,
+        alpha: u8,
+        after: HWND,
+        paint: impl FnOnce(&mut [u8]),
+    ) -> windows::core::Result<()> {
+        self.paint_region(width, height, top_left, alpha, after, |pixels, _| {
+            paint(pixels);
+            None
+        })
+    }
+
+    pub(super) fn paint_region(
+        &mut self,
+        width: u32,
+        height: u32,
+        top_left: Vec2,
+        alpha: u8,
+        after: HWND,
+        paint: impl FnOnce(&mut [u8], Option<SurfaceCrop>) -> Option<SurfaceCrop>,
+    ) -> windows::core::Result<()> {
         if self
             .frame
             .as_ref()
@@ -789,7 +886,8 @@ impl Surface {
         let pixels = unsafe {
             slice::from_raw_parts_mut(frame.bits.cast(), width as usize * height as usize * 4)
         };
-        paint(pixels);
+        let previous = frame.content.take().filter(|_| self.visible);
+        let current = paint(pixels, previous);
         let destination = POINT {
             x: top_left.x.round() as i32,
             y: top_left.y.round() as i32,
@@ -799,28 +897,60 @@ impl Surface {
             cy: height as i32,
         };
         let blend = BLENDFUNCTION {
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: alpha,
             AlphaFormat: AC_SRC_ALPHA as u8,
             ..Default::default()
         };
         unsafe {
-            UpdateLayeredWindow(
-                self.window,
-                None,
-                Some(&destination),
-                Some(&size),
-                Some(frame.context),
-                Some(&POINT::default()),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            )?;
+            // A first frame, resize, re-show or scaled frame needs a full
+            // update. A partial update must cover both the old and new image.
+            let partial = previous.zip(current).is_some_and(|(old, new)| {
+                let start = old.origin.min(new.origin);
+                let end = (old.origin + old.size).max(new.origin + new.size);
+                let dirty = RECT {
+                    left: start.x,
+                    top: start.y,
+                    right: end.x,
+                    bottom: end.y,
+                };
+                let source = POINT::default();
+                let info = UPDATELAYEREDWINDOWINFO {
+                    cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                    pptDst: &destination,
+                    psize: &size,
+                    hdcSrc: frame.context,
+                    pptSrc: &source,
+                    pblend: &blend,
+                    dwFlags: UPDATE_LAYERED_WINDOW_FLAGS(ULW_ALPHA.0 | ULW_EX_NORESIZE.0),
+                    prcDirty: &dirty,
+                    ..Default::default()
+                };
+                UpdateLayeredWindowIndirect(self.window, &info).as_bool()
+            });
+            #[cfg(test)]
+            if previous.is_some() && current.is_some() {
+                assert!(partial, "dirty window update failed");
+            }
+            if !partial {
+                UpdateLayeredWindow(
+                    self.window,
+                    None,
+                    Some(&destination),
+                    Some(&size),
+                    Some(frame.context),
+                    Some(&POINT::default()),
+                    COLORREF(0),
+                    Some(&blend),
+                    ULW_ALPHA,
+                )?;
+            }
+            frame.content = current;
             if !self.visible {
                 // Apply the actual z-order together with the first visible frame.
                 // Raising an empty hidden surface earlier is not enough.
                 SetWindowPos(
                     self.window,
-                    Some(HWND_TOPMOST),
+                    Some(after),
                     0,
                     0,
                     0,
@@ -905,12 +1035,19 @@ pub fn text_mask(
     }
 }
 
-pub fn desktop_pixels(
+pub(super) fn desktop_pixels<'a>(
+    buffer: &'a mut Option<Bitmap>,
     width: u32,
     height: u32,
     position: Vec2,
-) -> windows::core::Result<Vec<[u8; 4]>> {
-    let image = Bitmap::new(width, height)?;
+) -> windows::core::Result<&'a [[u8; 4]]> {
+    if buffer
+        .as_ref()
+        .is_none_or(|b| (b.width, b.height) != (width, height))
+    {
+        *buffer = Some(Bitmap::new(width, height)?);
+    }
+    let image = buffer.as_ref().expect("allocated capture bitmap");
     unsafe {
         let desktop = GetDC(None);
         if desktop.is_invalid() {
@@ -930,7 +1067,10 @@ pub fn desktop_pixels(
         ReleaseDC(None, desktop);
         result?;
         let _ = GdiFlush();
-        Ok(slice::from_raw_parts(image.bits.cast(), width as usize * height as usize).to_vec())
+        Ok(slice::from_raw_parts(
+            image.bits.cast(),
+            width as usize * height as usize,
+        ))
     }
 }
 
@@ -943,6 +1083,7 @@ impl Drop for Surface {
 }
 
 pub(super) struct Bitmap {
+    content: Option<SurfaceCrop>,
     pub(super) context: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
@@ -986,6 +1127,7 @@ impl Bitmap {
                 return Err(error);
             }
             Ok(Self {
+                content: None,
                 context,
                 bitmap,
                 previous,

@@ -114,18 +114,10 @@ pub(super) fn prepare(model: &mut Model, document: &gltf::Document) -> Visibilit
         mark_chain(part.node, &parents, &mut morphs);
         let mut transforms = morphs.clone();
         if let Some(skin) = part.skin {
-            for vertex in &part.points {
-                if let Some((indices, weights)) = vertex.skinning {
-                    for (joint, _) in indices
-                        .into_iter()
-                        .zip(weights)
-                        .filter(|&(_, weight)| weight > 0.0)
-                    {
-                        let node = model.skins[skin].joints[joint as usize].0;
-                        if !transforms[node] {
-                            mark_chain(node, &parents, &mut transforms);
-                        }
-                    }
+            for &joint in &part.used_joints {
+                let node = model.skins[skin].joints[joint].0;
+                if !transforms[node] {
+                    mark_chain(node, &parents, &mut transforms);
                 }
             }
         }

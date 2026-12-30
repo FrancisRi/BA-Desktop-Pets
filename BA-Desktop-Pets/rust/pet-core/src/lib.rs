@@ -10,7 +10,7 @@ mod playback;
 pub mod upgrade;
 
 #[cfg(windows)]
-pub use gpu::GpuRenderer;
+pub use gpu::{FrameRegion, GpuRenderer, SharedFrame};
 pub use model::{Bounds, Model, Pose, PoseSampler};
 pub use motion::{Environment, Look, Motion, Obstacle, Preferences, WorkArea};
 pub use paint::{DesktopView, Outline, Projection, Sampling, View};

@@ -1,4 +1,5 @@
 use super::{
+    bubble_glass::{Contrast, Glass},
     bubble_text::{Mask, Text},
     codex::{self, Codex, Link},
     platform::{self, Surface},
@@ -53,6 +54,27 @@ enum Phase {
 }
 
 impl Notice {
+    fn terminal(&self) -> bool {
+        matches!(self.phase, Phase::End | Phase::Interrupt | Phase::Error)
+    }
+
+    // Apply the same bound at WM_COPYDATA ingress and while waiting for display.
+    pub(super) fn enqueue(self, queue: &mut VecDeque<Self>) -> bool {
+        if queue.len() >= 128 {
+            if !self.terminal() {
+                return false;
+            }
+            let victim = queue
+                .iter()
+                .position(|n| matches!(n.phase, Phase::Progress))
+                .or_else(|| queue.iter().position(|n| !n.terminal()))
+                .unwrap_or(0);
+            queue.remove(victim);
+        }
+        queue.push_back(self);
+        true
+    }
+
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         let mut notice: Self =
             serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).ok()?;
@@ -207,8 +229,10 @@ pub struct Bubbles {
     text: Option<Text>,
     layout: Option<(String, String, u32, u32, f32, Mask)>,
     appearance: Option<(u8, u8, Theme)>,
-    last_backdrop: Option<(Vec2, Instant)>,
-    backdrop: Option<(Vec2, u32, Vec<[u8; 4]>)>,
+    glass: Glass,
+    contrast: Contrast,
+    position: Option<Vec2>,
+    ink: [[u8; 3]; 2],
     theme: Option<(Instant, Theme)>,
     codex: Codex,
     predictions: VecDeque<PredictionTurn>,
@@ -273,7 +297,7 @@ impl Bubbles {
             return;
         }
         if let Some(link) = notice.codex.take() {
-            let completion = matches!(notice.phase, Phase::End | Phase::Interrupt | Phase::Error);
+            let completion = notice.terminal();
             if self
                 .codex
                 .track(link, completion.then(|| notice.text.clone()))
@@ -282,9 +306,7 @@ impl Bubbles {
                 return;
             }
         }
-        if self.waiting.len() < 128 {
-            self.waiting.push_back(notice);
-        }
+        notice.enqueue(&mut self.waiting);
     }
 
     pub fn paint(
@@ -312,7 +334,9 @@ impl Bubbles {
                 surface.hide();
             }
             self.appearance = None;
-            self.backdrop = None;
+            self.glass.hide();
+            self.position = None;
+            self.contrast = Contrast::default();
             return Ok(());
         };
         let expired = self.active.as_ref().is_none_or(|(notice, since)| {
@@ -333,7 +357,9 @@ impl Bubbles {
             if let Some(surface) = &mut self.surface {
                 surface.hide();
             }
-            self.backdrop = None;
+            self.glass.hide();
+            self.position = None;
+            self.contrast = Contrast::default();
             return Ok(());
         };
         let center = Vec2::new((model.min.x + model.max.x) * 0.5, model.min.y);
@@ -406,76 +432,31 @@ impl Bubbles {
         }
         let surface = self.surface.as_mut().expect("the bubble owns a surface");
         let same_appearance = !layout_changed && self.appearance == Some((opacity, blur, theme));
-        let use_blur = blur > 0 && opacity < 100 && !theme.contrast;
-        let backdrop_due = use_blur
-            && self
-                .last_backdrop
-                .is_none_or(|(_, since)| since.elapsed().as_millis() >= 120);
-        if same_appearance && !backdrop_due {
-            surface.move_to(position);
+        let ink = self.contrast.colors(
+            self.position.filter(|_| !layout_changed),
+            layout,
+            width,
+            opacity,
+            theme,
+        );
+        if same_appearance && self.ink == ink {
+            if self.position != Some(position) {
+                surface.move_to(position);
+                self.glass.move_to(position);
+                self.position = Some(position);
+            }
             return Ok(());
         }
-        let radius = (blur as f32 * scale).round() as usize;
-        let backdrop = if !theme.contrast && opacity < 100 {
-            self.last_backdrop = Some((position, Instant::now()));
-            platform::desktop_pixels(width, height, position)
-                .ok()
-                .map(|mut pixels| {
-                    if let Some((prior, stride, clean)) = &self.backdrop {
-                        let previous_height = clean.len() / *stride as usize;
-                        let offset = position - *prior;
-                        for (index, pixel) in pixels.iter_mut().enumerate() {
-                            let x = index as i32 % width as i32 + offset.x as i32;
-                            let y = index as i32 / width as i32 + offset.y as i32;
-                            if (0..*stride as i32).contains(&x)
-                                && (0..previous_height as i32).contains(&y)
-                            {
-                                *pixel = clean[y as usize * *stride as usize + x as usize];
-                            }
-                        }
-                    }
-                    self.backdrop = Some((position, width, pixels.clone()));
-                    if use_blur {
-                        blur_backdrop(pixels, width as usize, height as usize, radius)
-                    } else {
-                        pixels
-                    }
-                })
-        } else {
-            None
-        };
         let tint = if theme.contrast {
             1.0
         } else {
             f32::from(opacity) / 100.0
         };
         let boundary = layout.body_top.min(height) as usize * width as usize;
-        let ink = |start: usize, end: usize| match backdrop.as_ref() {
-            Some(backdrop) if start < end && !theme.contrast => {
-                let (sum, samples) = backdrop[start..end].iter().step_by(16).fold(
-                    (0_u32, 0_u32),
-                    |(sum, count), &[b, g, r, _]| {
-                        (
-                            sum + ((19 * u32::from(b) + 183 * u32::from(g) + 54 * u32::from(r))
-                                / 256),
-                            count + 1,
-                        )
-                    },
-                );
-                let neutral = f32::from(theme.panel[0]);
-                let shade =
-                    if neutral * tint + (sum as f32 / samples as f32) * (1.0 - tint) >= 118.0 {
-                        0
-                    } else {
-                        255
-                    };
-                [shade; 3]
-            }
-            _ => theme.ink,
-        };
-        let title_ink = ink(0, boundary);
-        let body_ink = ink(boundary, width as usize * height as usize);
-        surface.set_title(&format!("BA Desktop Pets · Rust Agent\n{body}"));
+        let [title_ink, body_ink] = ink;
+        if layout_changed {
+            surface.set_title(&format!("BA Desktop Pets · Rust Agent\n{body}"));
+        }
         surface.paint_at(width, height, position, |pixels| {
             for (index, (pixel, &mask)) in
                 pixels.chunks_exact_mut(4).zip(&layout.pixels).enumerate()
@@ -502,20 +483,9 @@ impl Bubbles {
                 } else {
                     body_ink
                 };
-                let background = if use_blur && backdrop.is_some() {
-                    shape
-                } else {
-                    shape * tint
-                };
+                let background = shape * tint;
                 for channel in 0..3 {
                     let base = f32::from(theme.panel[channel]);
-                    let base = if use_blur {
-                        backdrop.as_ref().map_or(base, |colors| {
-                            base * tint + f32::from(colors[index][channel]) * (1.0 - tint)
-                        })
-                    } else {
-                        base
-                    };
                     let line = f32::from(theme.border[channel]) * border;
                     pixel[channel] = ((base * background * (1.0 - border) + line) * (1.0 - ink)
                         + f32::from(letters[channel]) * ink)
@@ -525,6 +495,19 @@ impl Bubbles {
                 pixel[3] = ((ink + alpha * (1.0 - ink)) * 255.0).round() as u8;
             }
         })?;
+        self.glass.show(
+            surface.window,
+            position,
+            (width, height),
+            scale,
+            if theme.contrast || opacity == 100 {
+                0
+            } else {
+                blur
+            },
+        );
+        self.position = Some(position);
+        self.ink = ink;
         self.appearance = Some((opacity, blur, theme));
         Ok(())
     }
@@ -592,51 +575,39 @@ impl Theme {
     }
 }
 
-fn blur_backdrop(source: Vec<[u8; 4]>, width: usize, height: usize, radius: usize) -> Vec<[u8; 4]> {
-    fn pass(
-        source: &[[u8; 4]],
-        output: &mut [[u8; 4]],
-        lines: usize,
-        length: usize,
-        radius: usize,
-        pixel: impl Fn(usize, usize) -> usize,
-    ) {
-        let samples = (radius * 2 + 1) as u32;
-        for line in 0..lines {
-            let mut sum = [0_u32; 3];
-            for sample in 0..=radius * 2 {
-                let color = source[pixel(line, sample.saturating_sub(radius).min(length - 1))];
-                for (sum, channel) in sum.iter_mut().zip(color) {
-                    *sum += u32::from(channel);
-                }
-            }
-            for x in 0..length {
-                let destination = &mut output[pixel(line, x)];
-                let old = source[pixel(line, x.saturating_sub(radius))];
-                let new = source[pixel(line, (x + radius + 1).min(length - 1))];
-                for c in 0..3 {
-                    destination[c] = ((sum[c] + samples / 2) / samples) as u8;
-                    sum[c] = sum[c] + u32::from(new[c]) - u32::from(old[c]);
-                }
-                destination[3] = 255;
-            }
-        }
-    }
-    let mut horizontal = vec![[0; 4]; source.len()];
-    let mut output = vec![[0; 4]; source.len()];
-    pass(&source, &mut horizontal, height, width, radius, |y, x| {
-        y * width + x
-    });
-    pass(&horizontal, &mut output, width, height, radius, |x, y| {
-        y * width + x
-    });
-    output
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Bubbles, Notice, Phase, adapt};
     use serde_json::{Value, json};
+
+    #[test]
+    fn full_queue_keeps_terminal_events_in_order() {
+        let mut bubbles = Bubbles::default();
+        for i in 0..128 {
+            bubbles.push(Notice {
+                text: i.to_string(),
+                phase: if i == 0 {
+                    Phase::Start
+                } else {
+                    Phase::Progress
+                },
+                ..Notice::preview()
+            });
+        }
+        for phase in [Phase::End, Phase::Interrupt, Phase::Error] {
+            bubbles.push(Notice {
+                phase,
+                ..Notice::preview()
+            });
+        }
+        bubbles.push(Notice::preview());
+        assert_eq!(bubbles.waiting.len(), 128);
+        assert_eq!(bubbles.waiting[0].text, "0");
+        assert_eq!(bubbles.waiting[1].text, "4");
+        assert!(matches!(bubbles.waiting[125].phase, Phase::End));
+        assert!(matches!(bubbles.waiting[126].phase, Phase::Interrupt));
+        assert!(matches!(bubbles.waiting[127].phase, Phase::Error));
+    }
 
     fn send_hook(bubbles: &mut Bubbles, mut event: Value, turn: &str) {
         event["session_id"] = json!("test-session");
@@ -681,7 +652,9 @@ mod tests {
         send_hook(&mut bubbles, interrupt, "user");
         let texts: Vec<_> = bubbles.waiting.iter().map(Notice::body).collect();
         assert_eq!(texts, ["任务开始了哦...", "任务已中断。"]);
-        bubbles.push(Notice::parse(br#"{"source":"Codex","phase":"progress","text":"working"}"#).unwrap());
+        bubbles.push(
+            Notice::parse(br#"{"source":"Codex","phase":"progress","text":"working"}"#).unwrap(),
+        );
         assert_eq!(bubbles.waiting.back().unwrap().body(), "working");
     }
 

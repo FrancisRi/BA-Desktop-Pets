@@ -35,7 +35,7 @@ internal sealed class ModelRoster
     {
         private readonly CheckBox? check;
         private readonly TextBlock? name, status;
-        private bool applying;
+        private bool applying, initialized;
 
         internal Model Model { get; private set; }
 
@@ -77,6 +77,9 @@ internal sealed class ModelRoster
 
         internal void Apply(Model model, bool canToggle)
         {
+            if (initialized && Model == model &&
+                (check == null || (check.IsChecked == model.Active && check.IsEnabled == canToggle))) return;
+            initialized = true;
             Model = model;
             if (check == null)
             {

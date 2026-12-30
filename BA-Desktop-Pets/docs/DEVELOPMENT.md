@@ -42,8 +42,9 @@
 ```powershell
 ./build.ps1 -Test -Offline
 python ./rust/pet-core/tests/windows_smoke.py './build-rust-pet/product/BA Desktop Pets.exe'
+python ./rust/pet-core/tests/windows_bubble.py './build-rust-pet/product/BA Desktop Pets.exe'
 ./package.ps1 -Offline -SkipBuild
-python ./rust/pet-core/tests/windows_smoke.py ./build-rust-pet/packages/BA-Desktop-Pets-2.0.1/BA-Desktop-Pets-2.0.1-x64.exe
+python ./rust/pet-core/tests/windows_smoke.py ./build-rust-pet/packages/BA-Desktop-Pets-2.0.2/BA-Desktop-Pets-2.0.2-x64.exe
 python ./rust/pet-core/tests/windows_motion.py './build-rust-pet/product/BA Desktop Pets.exe'
 python ./rust/pet-core/tests/windows_menu.py './build-rust-pet/product/BA Desktop Pets.exe'
 ```
@@ -62,7 +63,48 @@ python ./rust/pet-core/tests/windows_menu.py './build-rust-pet/product/BA Deskto
 
 `--mode`、`--clip`、`--sample`、`--duration` 可用于独立预览。使用 `--serial-cpu` 可直接检查软件渲染。正常运行时指定 `--diagnostics` 可在资料目录下获取本地性能日志和挂起转储。日志每三秒分别统计角色窗口实际完成的平均帧率和最低帧率。
 
-每轮角色、气泡和提示窗口更新后，在 `desktop/mod.rs` 统一调用 `platform::finish_frame()`，由 `DwmFlush` 等待本进程已排队的画面更新呈现。多模型共用一次同步，避免逐窗口等待。
+### 桌宠窗口后端
+
+默认使用分层窗口（`layered`）。OpenGL 保留多重采样和最终输出的原始坐标，根据输出矩形的右边界和下边界，以 64 像素为单位扩展输出纹理。渲染线程复用像素缓冲对象（PBO），驱动不支持时回退到直接回读。软件光栅和 PNG 导出仍使用完整画布。
+
+- 桌面线程保留跳跃和旋转需要的窗口范围。在同尺寸画布上，用新帧覆盖重叠部分，擦除上一帧多出的边缘，再通过 `UpdateLayeredWindowIndirect` 提交两帧矩形的并集。首次显示、重新显示、尺寸变化、额外缩放或局部提交失败时，使用 `UpdateLayeredWindow` 整帧更新。
+- 更新矩形包含透明孔洞、半透明像素和描边。即使像素透明度低于限位所用的 16，也会写入窗口。Windows 按最终像素的 Alpha 判断点击穿透。多屏裁剪只处理本帧写入的行。
+- 网格描边复用主体投影时的深度值。加载后保留已归组的骨骼权重，释放原始权重数组。桌面 GPU 上传成功后，对至少 64 KiB 且能压缩至原始大小一半以下的 CPU 纹理副本做无损压缩。需要软件渲染时按需解压，不依赖模型原文件仍在原路径。
+
+可在 `rust/pet-core` 目录的交互式 Windows 桌面运行下列测试。它会并排显示整帧和局部更新窗口，检查 32 帧中每个像素的显示颜色和鼠标命中，包含移动、调整大小、隐藏和重新显示。
+
+```powershell
+cargo test --release --bin ba-desktop-pets-core layered_dirty_frames -- --ignored --nocapture
+```
+
+实验性 DirectComposition 后端只接管模型窗口。仅当进程环境变量 `BA_DESKTOP_PETS_BACKEND=dcomp` 时尝试启用，不写入用户设置。设置窗口、菜单、气泡和提示层沿用各自的显示方式。使用 `--diagnostics` 时，日志中的 `OpenGL+DirectComposition` 表示该角色已实际提交共享纹理，`OpenGL` 表示使用分层窗口。
+
+- `gpu/interop.rs` 通过 `WGL_NV_DX_interop2` 将解析结果直接写入 D3D11 的预乘 BGRA 纹理。每个渲染线程最多保留两个纹理槽。只有桌面线程释放上一帧后，该槽才可复用。不同角色共用开启多线程保护的 D3D11 设备。
+- `gpu/mask.frag` 每 32 个像素输出两个 32 位整数。第一组位记录 Alpha 大于 0 的点击区域，第二组记录 Alpha 至少为 16 的轮廓，供限位和气泡定位使用。行尾不足 32 个像素时补零。
+- `desktop/composition.rs` 以同一帧的纹理和遮罩计算显示偏移，合并相邻的水平像素段，裁掉任务栏、多屏空隙和窗口外的区域。轮廓发生变化时才更新 `SetWindowRgn`。该调用与 DirectComposition 的 `Commit` 分开提交，快速动画仍需实机验证。
+- 驱动不支持共享、设备或窗口提交失败、模型需要额外缩放才能放入工作区时，该角色切回分层窗口。切换时保留原有鼠标捕获，丢弃已排队的共享帧。只有重新加载该角色才会再次尝试 DirectComposition。
+
+在可交互的 Windows 桌面上，可在 `rust/pet-core` 中执行以下专项测试。第一项短暂显示测试背景与两个窗口，对比三个模式下的桌面合成颜色和逐像素命中。第二项读取 `BA_DESKTOP_PETS_IMPORT_CHECK_DIR` 指定目录内的 GLB 文件，对比两套遮罩。
+
+```powershell
+cargo test --release --bin ba-desktop-pets-core compare_composed_pixels_and_hits -- --ignored --nocapture
+cargo test --release --bin ba-desktop-pets-core imported_models_match_both_alpha_thresholds -- --ignored --nocapture
+```
+
+### 性能采样
+
+有角色显示时，多模型共用一次 `DwmFlush`。角色全部隐藏且没有导入任务时，后台定时器降至 10 Hz，窗口消息继续即时处理。恢复显示时重新对齐屏幕刷新节奏。分析日志时应将隐藏期间的定时器间隔与可见动画的帧时间分开。
+
+对比性能时，保持显卡、显示器、模型、动作模式、缩放、描边及采样档位一致。使用独立资料目录，检查日志中的实际渲染后端及 MSAA 档位，跳过启动后的第一个统计周期。分别记录单模型、多模型和全部隐藏时的进程 CPU 时间、工作集、专用提交内存、GPU 引擎利用率及专用显存。桌宠进程和它启动的设置进程都应纳入统计。
+
+`windows_performance.py` 接受便携版主程序和一个或多个 GLB 路径。每次运行会启动一个独立实例，使用清晰档、逐网格描边 90%、缩放 104% 的咖啡厅待机场景。默认预热后采样 10 秒，`--actors 0` 可测全部隐藏时的开销。
+
+```powershell
+python ./rust/pet-core/tests/windows_performance.py './build-rust-pet/product/BA Desktop Pets.exe' ./assets/Reisa.glb --backend layered --seconds 30
+python ./rust/pet-core/tests/windows_performance.py './build-rust-pet/product/BA Desktop Pets.exe' ./assets/Reisa.glb --backend dcomp --seconds 30
+```
+
+脚本检查各角色的后端日志，遇到回退或混合结果时报错。输出的 `cpu_pct` 按整机逻辑处理器数折算，`gpu_pct` 取每次采样中最忙的 GPU 引擎，再求平均值。不可用的 GPU 计数器返回 `null`。`p95` 和 `max` 使用预热后完整诊断周期的主循环间隔，单位为毫秒。两个后端交替运行至少三轮后比较各指标的中位数。
 
 翻窗显示回归需在实际桌面启用战斗模式和位置跟随，并确认角色确实播放 `Move_Jump`。分别在刚启动时、反复打开并关闭角色快捷菜单后，以及从完整设置返回后，连续跨越窗口左右边缘、斜向翻越和落地衔接，检查整只角色没有短暂消失。菜单层级测试和独立 PNG 或透明像素检查不能代替这项实际显示验证。
 

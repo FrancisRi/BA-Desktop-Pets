@@ -1,8 +1,10 @@
 mod autostart;
 mod behavior;
 mod boundary;
+mod bubble_glass;
 mod bubble_text;
 mod codex;
+mod composition;
 mod diagnostics;
 mod frame;
 mod gui;
@@ -273,6 +275,7 @@ struct Actor {
     motion: Motion,
     body_width_ratio: f32,
     playback: Playback,
+    compositor: Option<composition::Presenter>,
     surface: platform::Surface,
     gaze_height: Option<f32>,
     presented: u64,
@@ -302,15 +305,22 @@ impl Actor {
             behavior.poll(&mut playback, &mut motion);
         }
         motion.measure_placement(&model, &playback);
+        let dcomp = !serial_cpu && env::var("BA_DESKTOP_PETS_BACKEND").as_deref() == Ok("dcomp");
+        let (surface, compositor) = match dcomp.then(|| composition::Presenter::new(&row.name)) {
+            Some(Ok((surface, presenter))) => (surface, Some(presenter)),
+            _ => (platform::Surface::new(&row.name)?, None),
+        };
+        let device = compositor.as_ref().map(composition::Presenter::device);
         Ok(Self {
             id: row.id.clone(),
             body_width_ratio: model.body_width_ratio(),
             gaze_height: model.gaze_height(),
-            frames: frame::Frames::new(model, serial_cpu)?,
+            frames: frame::Frames::new(model, serial_cpu, device)?,
             sampling: None,
             motion,
             playback,
-            surface: platform::Surface::new(&row.name)?,
+            surface,
+            compositor,
             presented: 0,
             bubble_bounds: None,
             placement: boundary::PresentationPlacement::default(),
@@ -319,6 +329,21 @@ impl Actor {
             press: None,
             clicks: ClickSequence::default(),
         })
+    }
+
+    fn fallback(&mut self) -> Result<()> {
+        if let Some(compositor) = self.compositor.take() {
+            let fresh = platform::Surface::new(&compositor.title)?;
+            self.frames.stop_sharing();
+            unsafe {
+                if GetCapture() == self.surface.window {
+                    SetCapture(fresh.window);
+                }
+            }
+            drop(compositor);
+            self.surface = fresh;
+        }
+        Ok(())
     }
 
     fn side(&self) -> u32 {
@@ -387,36 +412,54 @@ impl Actor {
             let frame::Painted {
                 request,
                 pixels,
-                projection,
+                shared,
+                region,
                 sampling,
             } = painted;
+            if shared.is_none() {
+                self.fallback()?;
+            }
             let base = Vec2::new(request.side as f32 * 0.5, request.side as f32 * 0.95);
             let origin = request.view.desktop.map_or_else(
                 || (request.anchor - base).round(),
                 |view| view.surface_origin(request.side),
-            ) + projection.offset;
-            let width = request.side as usize;
+            ) + region.projection.offset;
+            let width = region.width as usize;
+            let packed_origin = origin + region.origin.as_vec2();
             let mut min = Vec2::splat(f32::INFINITY);
             let mut max = Vec2::splat(f32::NEG_INFINITY);
             let mut silhouette_bottom = None;
             let mut previous_row = 0;
             let mut body_row_group = false;
-            for (y, row) in pixels.chunks_exact(width * 4).enumerate() {
-                let mut row = row.chunks_exact(4);
-                if let Some(left) = row.position(|pixel| pixel[3] >= 16) {
-                    if y > previous_row + 8 {
-                        body_row_group = false;
+            let coverage = composition::Coverage {
+                pixels: &pixels,
+                width,
+            };
+            let mut include = |(y, left, right, substantial): (usize, usize, usize, bool)| {
+                if y > previous_row + 8 {
+                    body_row_group = false;
+                }
+                body_row_group |= substantial;
+                if body_row_group {
+                    silhouette_bottom = Some(y as f32 + 1.0);
+                }
+                previous_row = y + 1;
+                min = min.min(Vec2::new(left as f32, y as f32));
+                max = max.max(Vec2::new(right as f32, y as f32 + 1.0));
+            };
+            if shared.is_some() {
+                coverage.body_rows().for_each(include);
+            } else {
+                for (y, row) in pixels.chunks_exact(width * 4).enumerate() {
+                    let mut row = row.chunks_exact(4);
+                    if let Some(left) = row.position(|pixel| pixel[3] >= 16) {
+                        let substantial =
+                            row.clone().filter(|pixel| pixel[3] >= 16).nth(2).is_some();
+                        let right = row
+                            .rposition(|pixel| pixel[3] >= 16)
+                            .map_or(left + 1, |right| left + 2 + right);
+                        include((y, left, right, substantial));
                     }
-                    body_row_group |= row.clone().filter(|pixel| pixel[3] >= 16).nth(2).is_some();
-                    if body_row_group {
-                        silhouette_bottom = Some(y as f32 + 1.0);
-                    }
-                    previous_row = y + 1;
-                    let right = row
-                        .rposition(|pixel| pixel[3] >= 16)
-                        .map_or(left + 1, |right| left + 2 + right);
-                    min = min.min(Vec2::new(left as f32, y as f32));
-                    max = max.max(Vec2::new(right as f32, y as f32 + 1.0));
                 }
             }
             if min.is_finite() {
@@ -429,10 +472,14 @@ impl Actor {
                     silhouette.max.y = bottom;
                 }
                 if let Some(area) = nearest_work_area(limits, request.anchor)
-                    && (origin.x + min.x < area.min.x || origin.x + max.x > area.max.x)
+                    && (packed_origin.x + min.x < area.min.x
+                        || packed_origin.x + max.x > area.max.x)
                 {
-                    let (left, right) =
-                        boundary::supported_columns(&pixels, width, WorkArea { min, max });
+                    let (left, right) = if shared.is_some() {
+                        coverage.supported_columns(WorkArea { min, max })
+                    } else {
+                        boundary::supported_columns(&pixels, width, WorkArea { min, max })
+                    };
                     if left - min.x > FRAGMENT_GAP {
                         silhouette.min.x = left;
                     }
@@ -441,8 +488,8 @@ impl Actor {
                     }
                 }
                 let body = WorkArea {
-                    min: origin + silhouette.min,
-                    max: origin + silhouette.max,
+                    min: packed_origin + silhouette.min,
+                    max: packed_origin + silhouette.max,
                 };
                 let mut placement = if request.manual_placement {
                     boundary::Placement::default()
@@ -452,7 +499,7 @@ impl Actor {
                 if request.retreat > 0.0 {
                     let screen_top =
                         nearest_work_area(areas, request.anchor).map_or(0.0, |a| a.min.y);
-                    let travel = (origin.y + max.y - screen_top + 20.0).max(0.0);
+                    let travel = (packed_origin.y + max.y - screen_top + 20.0).max(0.0);
                     placement.shift.y -= request.retreat * request.retreat * travel;
                 }
                 self.bubble_bounds = Some(WorkArea {
@@ -460,6 +507,8 @@ impl Actor {
                     max: placement.map(body.max, anchor),
                 });
                 let image_origin = placement.map(origin, anchor) - anchor;
+                let min = min + region.origin.as_vec2();
+                let max = max + region.origin.as_vec2();
                 let crop = frame::SurfaceCrop::fit(
                     self.surface_crop,
                     (image_origin + min * placement.scale).floor().as_ivec2(),
@@ -467,33 +516,77 @@ impl Actor {
                 );
                 self.surface_crop = Some(crop);
                 let top_left = anchor + crop.origin.as_vec2();
-                self.surface.paint_at(
-                    crop.size.x as u32,
-                    crop.size.y as u32,
-                    top_left,
-                    |output| {
-                        crop.copy_scaled(
-                            &pixels,
-                            width as i32,
-                            image_origin,
-                            placement.scale,
-                            output,
-                        );
-                        boundary::crop_to_screens(
-                            output,
-                            WorkArea {
-                                min: top_left,
-                                max: top_left + crop.size.as_vec2(),
-                            },
-                            limits,
-                        );
-                    },
-                )?;
+                if let Some(image) = shared {
+                    // A fit-to-screen resample changes edge alpha. Use the exact
+                    // CPU interpolator on the layered path for oversized actors.
+                    let offset = image_origin.round().as_ivec2() + region.origin - crop.origin;
+                    if placement.scale != 1.0
+                        || self
+                            .compositor
+                            .as_mut()
+                            .unwrap()
+                            .present(
+                                &mut self.surface,
+                                &image,
+                                coverage,
+                                crop,
+                                top_left.as_ivec2(),
+                                offset,
+                                limits,
+                            )
+                            .inspect_err(|err| eprintln!("DirectComposition present: {err}"))
+                            .is_err()
+                    {
+                        // Keep the previous surface and capture alive until
+                        // the worker has supplied a complete layered frame.
+                        self.frames.stop_sharing();
+                        self.frames.recycle(pixels);
+                        return Ok(false);
+                    }
+                } else if placement.scale == 1.0 {
+                    let origin = image_origin.round().as_ivec2() + region.origin;
+                    self.surface.paint_region(
+                        crop.size.x as u32,
+                        crop.size.y as u32,
+                        top_left,
+                        255,
+                        HWND_TOPMOST,
+                        |output, previous| {
+                            Some(crop.update_packed(
+                                &pixels, width, origin, output, previous, top_left, limits,
+                            ))
+                        },
+                    )?;
+                } else {
+                    self.surface.paint_at(
+                        crop.size.x as u32,
+                        crop.size.y as u32,
+                        top_left,
+                        |output| {
+                            crop.copy_scaled(
+                                &pixels,
+                                &region,
+                                image_origin,
+                                placement.scale,
+                                output,
+                            );
+                            boundary::crop_to_screens(
+                                output,
+                                WorkArea {
+                                    min: top_left,
+                                    max: top_left + crop.size.as_vec2(),
+                                },
+                                limits,
+                            );
+                        },
+                    )?;
+                }
                 self.presented += 1;
             } else {
                 self.bubble_bounds = None;
                 self.surface.hide();
             }
+            self.frames.recycle(pixels);
             return Ok(self.sampling.replace(sampling) != Some(sampling));
         }
         Ok(false)
@@ -674,10 +767,8 @@ impl Desktop {
                 }
             }
         }
-        for bytes in platform::take_notices() {
-            if let Some(notice) = Notice::parse(&bytes) {
-                self.bubbles.push(notice);
-            }
+        for notice in platform::take_notices() {
+            self.bubbles.push(notice);
         }
         let battle = self
             .actors
@@ -751,6 +842,7 @@ impl Desktop {
         std::mem::swap(&mut self.reload_down, &mut reload);
         let (sampling, outline) = visuals(&self.profile.options);
         let mut sampling_changed = false;
+        let mut obstacles = Vec::with_capacity(peers.len().saturating_sub(1));
         for (index, actor) in self.actors.iter_mut().enumerate() {
             actor.motion.screen_scale(actor.surface.scale());
             let view = DesktopView::new(&self.areas, actor.motion.position, actor.motion.zoom);
@@ -758,12 +850,9 @@ impl Desktop {
             if let Some(behavior) = &mut actor.behavior {
                 behavior.poll(&mut actor.playback, &mut actor.motion);
             }
-            let obstacles: Vec<_> = peers
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| *i != index)
-                .map(|(_, obstacle)| *obstacle)
-                .collect();
+            obstacles.clear();
+            obstacles.extend_from_slice(&peers[..index]);
+            obstacles.extend_from_slice(&peers[index + 1..]);
             let env = Environment {
                 cursor,
                 eyes: view
@@ -811,19 +900,17 @@ impl Desktop {
             let mut ordered: Vec<_> = self.actors.iter().collect();
             ordered
                 .sort_by(|left, right| left.motion.position.y.total_cmp(&right.motion.position.y));
-            let sequence: Vec<_> = ordered
-                .iter()
-                .map(|actor| actor.surface.window.0 as usize)
-                .collect();
+            let sequence = ordered.iter().map(|actor| actor.surface.window.0 as usize);
             let foreground = unsafe { GetForegroundWindow() };
             let covered = ordered
                 .iter()
                 .any(|actor| platform::behind_foreground(actor.surface.window, foreground));
-            if sequence != self.depth_order || covered {
+            if sequence.ne(self.depth_order.iter().copied()) || covered {
+                self.depth_order.clear();
                 for actor in ordered {
                     actor.surface.raise();
+                    self.depth_order.push(actor.surface.window.0 as usize);
                 }
-                self.depth_order = sequence;
             }
         }
         if sampling_changed {
@@ -856,7 +943,9 @@ impl Desktop {
         self.bubbles
             .paint(speaker, &self.areas, opacity, blur, idle_seconds)?;
         self.paint_hint()?;
-        platform::finish_frame();
+        if !self.actors.is_empty() {
+            platform::finish_frame();
+        }
         if now.duration_since(self.saved_at).as_secs() >= 5 {
             if self.save_profile() {
                 let _ = self.publish();
@@ -1201,11 +1290,27 @@ impl Desktop {
             .gui
             .as_ref()
             .map_or_else(Vec::new, |gui| gui.commands.try_iter().collect());
-        for command in commands {
+        let mut commands = commands.into_iter().peekable();
+        while let Some(command) = commands.next() {
+            // HWND announcements only update the activation/visibility handles.
+            if command["type"] == "view" {
+                self.command(&command)?;
+                continue;
+            }
             self.status.clear();
             match self.command(&command) {
                 Ok(false) => return Ok(false),
-                Ok(true) => {}
+                Ok(true) => {
+                    // Apply every value in order, but only persist and echo the
+                    // final state in an already-queued burst of slider updates.
+                    if matches!(command["type"].as_str(), Some("option" | "bubble_settings"))
+                        && commands.peek().is_some_and(|next| {
+                            next["type"] == command["type"] && next["key"] == command["key"]
+                        })
+                    {
+                        continue;
+                    }
+                }
                 Err(error) => self.status = error.to_string(),
             }
             self.save_profile();
@@ -1811,6 +1916,9 @@ pub fn run() -> Result<()> {
         if let Some(diagnostics) = &desktop.diagnostics {
             diagnostics.phase("Windows message queue");
         }
+        timer.set_idle(
+            session::paused() || (desktop.actors.is_empty() && desktop.imports.is_none()),
+        )?;
         let Some(events) = platform::events(&timer)? else {
             break;
         };

@@ -1,4 +1,7 @@
+mod interop;
 mod wgl;
+pub use interop::SharedFrame;
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
 use crate::model::Alpha;
 use crate::paint::{SceneProjection, ScreenVertex, fit_scene, prepare, render_resolution};
@@ -50,6 +53,7 @@ struct ResolveProgram {
 }
 
 pub struct GpuRenderer {
+    interop: Option<interop::Interop>,
     gl: glow::Context,
     window: WindowContext,
     mesh_program: ModelProgram,
@@ -63,7 +67,17 @@ pub struct GpuRenderer {
     hull: Vec<Draw>,
     targets: Option<Targets>,
     fitted: Option<(u32, u32)>,
+    transfer: PixelTransfer,
     renderer: String,
+}
+
+/// A tightly packed BGRA readback inside the original square projection.
+pub struct FrameRegion {
+    pub projection: Projection,
+    pub samples: u32,
+    pub side: u32,
+    pub origin: glam::IVec2,
+    pub width: u32,
 }
 
 impl GpuRenderer {
@@ -126,7 +140,7 @@ impl GpuRenderer {
                     &gl,
                     texture.width as i32,
                     texture.height as i32,
-                    Some(bytes(&texture.pixels)),
+                    Some(texture.pixels()),
                 )?);
                 gl.generate_mipmap(glow::TEXTURE_2D);
             }
@@ -188,6 +202,7 @@ impl GpuRenderer {
             check_error(&gl, "initialization")?;
 
             Ok(Self {
+                interop: None,
                 gl,
                 window,
                 mesh_program,
@@ -201,6 +216,7 @@ impl GpuRenderer {
                 hull: Vec::new(),
                 targets: None,
                 fitted: None,
+                transfer: PixelTransfer::default(),
                 renderer,
             })
         }
@@ -249,7 +265,8 @@ impl GpuRenderer {
             side as usize,
             render_resolution(view.sampling, side),
         );
-        self.draw_scene(view, side, scene, output)
+        self.draw_scene(view, side, scene, Readback::Square(output))
+            .map(|frame| (frame.projection, frame.samples))
     }
 
     pub fn render_fit(
@@ -273,6 +290,66 @@ impl GpuRenderer {
         minimum: u32,
         output: &mut Vec<u8>,
     ) -> Result<(Projection, u32, u32), String> {
+        let (side, scene) = self.fitted_scene(model, pose, view, minimum)?;
+        output.resize(side as usize * side as usize * 4, 0);
+        let frame = self.draw_scene(view, side, scene, Readback::Square(output))?;
+        Ok((frame.projection, frame.samples, side))
+    }
+
+    pub fn render_region(
+        &mut self,
+        model: &Model,
+        pose: &Pose,
+        view: View,
+        minimum: u32,
+        output: &mut Vec<u8>,
+    ) -> Result<FrameRegion, String> {
+        let (side, scene) = self.fitted_scene(model, pose, view, minimum)?;
+        self.draw_scene(view, side, scene, Readback::Packed(output))
+    }
+
+    /// Export resolved color to D3D11 and read only the hit and body bitplanes.
+    /// Failure leaves the regular packed readback available on the same pose.
+    pub fn render_shared_region(
+        &mut self,
+        model: &Model,
+        pose: &Pose,
+        view: View,
+        minimum: u32,
+        device: &ID3D11Device,
+        mask: &mut Vec<u8>,
+    ) -> Result<(FrameRegion, SharedFrame), String> {
+        self.window.make_current()?;
+        if self
+            .interop
+            .as_ref()
+            .is_none_or(|bridge| !bridge.uses(device))
+        {
+            self.stop_sharing();
+            self.interop = Some(interop::Interop::new(&self.gl, &self.window, device)?);
+        }
+        let (side, scene) = self.fitted_scene(model, pose, view, minimum)?;
+        let mut shared = None;
+        let region = self.draw_scene(view, side, scene, Readback::Shared(mask, &mut shared))?;
+        Ok((region, shared.ok_or("empty shared frame")?))
+    }
+
+    pub fn stop_sharing(&mut self) {
+        if self.interop.is_some()
+            && self.window.make_current().is_ok()
+            && let Some(interop) = self.interop.take()
+        {
+            interop.dispose(&self.gl);
+        }
+    }
+
+    fn fitted_scene(
+        &mut self,
+        model: &Model,
+        pose: &Pose,
+        view: View,
+        minimum: u32,
+    ) -> Result<(u32, SceneProjection), String> {
         if !(16..=2048).contains(&minimum)
             || !view.yaw.is_finite()
             || !view.pitch.is_finite()
@@ -287,9 +364,7 @@ impl GpuRenderer {
             .map_or(minimum, |(_, size)| size);
         let (side, scene) = fit_scene(model, pose, view, preferred);
         self.fitted = Some((minimum, side));
-        output.resize(side as usize * side as usize * 4, 0);
-        let (projection, samples) = self.draw_scene(view, side, scene, output)?;
-        Ok((projection, samples, side))
+        Ok((side, scene))
     }
 
     fn draw_scene(
@@ -297,8 +372,8 @@ impl GpuRenderer {
         view: View,
         side: u32,
         scene: SceneProjection,
-        output: &mut [u8],
-    ) -> Result<(Projection, u32), String> {
+        output: Readback<'_>,
+    ) -> Result<FrameRegion, String> {
         self.window.make_current()?;
         let resolution = render_resolution(view.sampling, side) as i32;
         let side = side as i32;
@@ -306,24 +381,69 @@ impl GpuRenderer {
             Outline::Silhouette(width) => 1.5 * width * resolution as f32 / side as f32,
             _ => 0.0,
         };
-        output.fill(0);
         let rect = ReadRect::around(&scene, side, resolution, radius);
+        let packed = matches!(output, Readback::Packed(_));
+        let mut sharing = None;
+        let (output, stride, start) = match output {
+            Readback::Shared(mask, shared) => {
+                sharing = Some((mask, shared));
+                (&mut [][..], 0, 0)
+            }
+            Readback::Square(pixels) => {
+                pixels.fill(0);
+                (pixels, side, ((rect.top * side + rect.left) * 4) as usize)
+            }
+            Readback::Packed(pixels) => {
+                pixels.resize((rect.width * rect.height * 4) as usize, 0);
+                (pixels.as_mut_slice(), rect.width, 0)
+            }
+        };
+        let region = |projection, samples| FrameRegion {
+            projection,
+            samples,
+            side: side as u32,
+            origin: glam::IVec2::new(rect.left, rect.top),
+            width: rect.width.max(1) as u32,
+        };
         if rect.width == 0 || rect.height == 0 {
-            return Ok((scene.projection, 1));
+            return Ok(region(scene.projection, 1));
         }
         self.stage_geometry(&scene, resolution, view.desktop.is_some())?;
         let gl = &self.gl;
+        // The resolve shader flips the texture vertically. Include every
+        // bilinear/outline tap, even when the previous pose covered more area.
+        let source = rect.source_rect(side, resolution, radius);
+        let needed = [source.left + source.width, source.top + source.height];
+        let current = self.targets.as_ref().filter(|target| {
+            (target.resolution, target.side, target.requested) == (resolution, side, view.sampling)
+        });
         unsafe {
-            if self.targets.as_ref().is_none_or(|target| {
-                (target.resolution, target.side, target.requested)
-                    != (resolution, side, view.sampling)
-            }) {
-                let replacement = Targets::new(gl, resolution, side, view.sampling)?;
+            if current
+                .is_none_or(|target| target.extent[0] < needed[0] || target.extent[1] < needed[1])
+            {
+                // Grow the MSAA attachments in tiles. Keep the viewport, origin,
+                // sample count and full-size texture coordinates unchanged.
+                let previous = current.map_or([0, 0], |target| target.extent);
+                let extent = std::array::from_fn(|i| {
+                    previous[i].max(((needed[i] + 63) / 64 * 64).min(resolution))
+                });
+                let replacement = Targets::new(gl, resolution, side, view.sampling, extent)?;
                 if let Some(old) = self.targets.replace(replacement) {
                     old.delete(gl);
                 }
             }
-            let target = self.targets.as_ref().expect("OpenGL targets are allocated");
+            let target = self.targets.as_mut().expect("OpenGL targets are allocated");
+            if sharing.is_none() {
+                // Keep both viewport origins fixed. Translating even just the
+                // resolve viewport can round an antialiased edge differently.
+                target.ensure_output(gl, [rect.left + rect.width, rect.top + rect.height])?;
+            }
+            let target = self.targets.as_ref().unwrap();
+            let locked = if sharing.is_some() {
+                Some(self.interop.as_mut().unwrap().begin(gl, &rect)?)
+            } else {
+                None
+            };
             gl.bind_vertex_array(Some(self.vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vertex_buffer));
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&self.vertices), glow::STREAM_DRAW);
@@ -346,14 +466,25 @@ impl GpuRenderer {
                 self.draw(*draw, false);
             }
             gl.depth_mask(true);
-            target.resolve(gl);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.output.frame));
-            gl.viewport(0, 0, side, side);
+            target.resolve(gl, source);
+            let (x, y) = if let Some(guard) = &locked {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(guard.color));
+                gl.clear(glow::COLOR_BUFFER_BIT);
+                gl.viewport(-rect.left, -rect.top, side, side);
+                (0, 0)
+            } else {
+                gl.bind_framebuffer(
+                    glow::FRAMEBUFFER,
+                    Some(target.output.as_ref().unwrap().frame),
+                );
+                gl.viewport(0, 0, side, side);
+                (rect.left, rect.top)
+            };
             gl.disable(glow::CULL_FACE);
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::BLEND);
             gl.enable(glow::SCISSOR_TEST);
-            gl.scissor(rect.left, rect.top, rect.width, rect.height);
+            gl.scissor(x, y, rect.width, rect.height);
             gl.use_program(Some(self.resolve_program.id));
             gl.bind_sampler(0, None);
             gl.bind_texture(glow::TEXTURE_2D, Some(target.scene.texture));
@@ -370,20 +501,34 @@ impl GpuRenderer {
             );
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             gl.disable(glow::SCISSOR_TEST);
-            gl.pixel_store_i32(glow::PACK_ROW_LENGTH, side);
-            let start = ((rect.top * side + rect.left) * 4) as usize;
-            gl.read_pixels(
-                rect.left,
-                rect.top,
-                rect.width,
-                rect.height,
-                glow::BGRA,
-                glow::UNSIGNED_BYTE,
-                PixelPackData::Slice(Some(&mut output[start..])),
-            );
-            gl.pixel_store_i32(glow::PACK_ROW_LENGTH, 0);
             check_error(gl, "drawing")?;
-            Ok((scene.projection, target.samples()))
+            if let Some((mask, shared)) = sharing {
+                *shared = Some(self.interop.as_mut().unwrap().export(
+                    gl,
+                    locked.unwrap(),
+                    &rect,
+                    &mut self.transfer,
+                    mask,
+                )?);
+            } else if !packed
+                || !self
+                    .transfer
+                    .read(gl, &rect, output, glow::BGRA, glow::UNSIGNED_BYTE)
+            {
+                gl.pixel_store_i32(glow::PACK_ROW_LENGTH, stride);
+                gl.read_pixels(
+                    x,
+                    y,
+                    rect.width,
+                    rect.height,
+                    glow::BGRA,
+                    glow::UNSIGNED_BYTE,
+                    PixelPackData::Slice(Some(&mut output[start..])),
+                );
+                gl.pixel_store_i32(glow::PACK_ROW_LENGTH, 0);
+            }
+            check_error(gl, "readback")?;
+            Ok(region(scene.projection, target.samples()))
         }
     }
 
@@ -397,14 +542,7 @@ impl GpuRenderer {
         self.hull.clear();
         self.opaque.clear();
         self.translucent.clear();
-        let (min, max) = scene
-            .vertices
-            .iter()
-            .chain(&scene.hull)
-            .flatten()
-            .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), v| {
-                (min.min(v.depth), max.max(v.depth))
-            });
+        let (min, max) = scene.depth_bounds;
         let near = (-max * 0.9).max(1.0);
         let far = (-min * 1.1).max(near + 1.0);
         let slope = (far + near) / (far - near);
@@ -481,6 +619,87 @@ impl GpuRenderer {
     }
 }
 
+#[derive(Default)]
+struct PixelTransfer {
+    buffer: Option<(glow::Buffer, usize)>,
+    disabled: bool,
+}
+
+impl PixelTransfer {
+    // Only used with packed rows. On drivers that reject staging, retry
+    // the same frame with a direct read and stay on that path.
+    unsafe fn read(
+        &mut self,
+        gl: &glow::Context,
+        rect: &ReadRect,
+        output: &mut [u8],
+        format: u32,
+        kind: u32,
+    ) -> bool {
+        if self.disabled {
+            return false;
+        }
+        unsafe {
+            let (buffer, mut capacity) = match self.buffer {
+                Some(pair) => pair,
+                None => match gl.create_buffer() {
+                    Ok(buffer) => (buffer, 0),
+                    Err(_) => {
+                        self.disabled = true;
+                        return false;
+                    }
+                },
+            };
+            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, Some(buffer));
+            if capacity < output.len() {
+                capacity = output.len().next_multiple_of(65536);
+                gl.buffer_data_size(glow::PIXEL_PACK_BUFFER, capacity as i32, glow::STREAM_READ);
+            }
+            gl.read_pixels(
+                rect.left,
+                rect.top,
+                rect.width,
+                rect.height,
+                format,
+                kind,
+                PixelPackData::BufferOffset(0),
+            );
+            // Only the render worker waits. Keep the same frame and avoid
+            // spinning on the driver while the GPU finishes its transfer.
+            if let Ok(fence) = gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0) {
+                gl.flush();
+                let start = std::time::Instant::now();
+                for _ in 0..3 {
+                    if gl.client_wait_sync(fence, 0, 0) != glow::TIMEOUT_EXPIRED {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_micros(400));
+                    if start.elapsed().as_millis() >= 2 {
+                        break;
+                    }
+                }
+                gl.delete_sync(fence);
+            }
+            gl.get_buffer_sub_data(glow::PIXEL_PACK_BUFFER, 0, output);
+            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+            if gl.get_error() != glow::NO_ERROR {
+                gl.delete_buffer(buffer);
+                self.buffer = None;
+                self.disabled = true;
+                return false;
+            }
+            self.buffer = Some((buffer, capacity));
+            true
+        }
+    }
+}
+
+enum Readback<'a> {
+    Shared(&'a mut Vec<u8>, &'a mut Option<SharedFrame>),
+    Square(&'a mut [u8]),
+    Packed(&'a mut Vec<u8>),
+}
+
 struct ReadRect {
     left: i32,
     top: i32,
@@ -489,11 +708,23 @@ struct ReadRect {
 }
 
 impl ReadRect {
+    fn source_rect(&self, side: i32, resolution: i32, radius: f32) -> Self {
+        let scale = resolution as f32 / side as f32;
+        let pad = radius.ceil() as i32 + 2;
+        let low = |at: i32| ((at as f32 * scale).floor() as i32 - pad).max(0);
+        let high = |at: i32| ((at as f32 * scale).ceil() as i32 + pad).min(resolution);
+        let left = low(self.left);
+        let top = low(side - self.top - self.height);
+        Self {
+            left,
+            top,
+            width: high(self.left + self.width) - left,
+            height: high(side - self.top) - top,
+        }
+    }
+
     fn around(scene: &SceneProjection, side: i32, resolution: i32, radius: f32) -> Self {
-        let (min, max) = scene.vertices.iter().chain(&scene.hull).flatten().fold(
-            (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)),
-            |(min, max), v| (min.min(v.point), max.max(v.point)),
-        );
+        let (min, max) = scene.screen_bounds;
         let scale = side as f32 / resolution as f32;
         let pad = Vec2::splat(radius * scale + 3.0);
         let end = Vec2::splat(side as f32);
@@ -514,9 +745,9 @@ struct ColorTarget {
 }
 
 impl ColorTarget {
-    unsafe fn new(gl: &glow::Context, side: i32) -> Result<Self, String> {
+    unsafe fn new(gl: &glow::Context, [width, height]: [i32; 2]) -> Result<Self, String> {
         unsafe {
-            let texture = texture_2d(gl, side, side, None)?;
+            let texture = texture_2d(gl, width, height, None)?;
             let frame = gl.create_framebuffer()?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(frame));
             gl.framebuffer_texture_2d(
@@ -547,7 +778,11 @@ struct Multisample {
 }
 
 impl Multisample {
-    unsafe fn new(gl: &glow::Context, side: i32, wanted: i32) -> Result<Option<Self>, String> {
+    unsafe fn new(
+        gl: &glow::Context,
+        extent: [i32; 2],
+        wanted: i32,
+    ) -> Result<Option<Self>, String> {
         unsafe {
             let frame = gl.create_framebuffer()?;
             let color = gl.create_renderbuffer()?;
@@ -564,7 +799,13 @@ impl Multisample {
                 (depth, glow::DEPTH_COMPONENT24, glow::DEPTH_ATTACHMENT),
             ] {
                 gl.bind_renderbuffer(glow::RENDERBUFFER, Some(render));
-                gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, wanted, format, side, side);
+                gl.renderbuffer_storage_multisample(
+                    glow::RENDERBUFFER,
+                    wanted,
+                    format,
+                    extent[0],
+                    extent[1],
+                );
                 let actual = gl
                     .get_renderbuffer_parameter_i32(glow::RENDERBUFFER, glow::RENDERBUFFER_SAMPLES);
                 if gl.get_error() != glow::NO_ERROR
@@ -600,9 +841,11 @@ impl Multisample {
 }
 
 struct Targets {
+    extent: [i32; 2],
     scene: ColorTarget,
     depth: Option<glow::Renderbuffer>,
-    output: ColorTarget,
+    output: Option<ColorTarget>,
+    output_size: [i32; 2],
     msaa: Option<Multisample>,
     resolution: i32,
     side: i32,
@@ -615,16 +858,16 @@ impl Targets {
         resolution: i32,
         side: i32,
         requested: Sampling,
+        extent: [i32; 2],
     ) -> Result<Self, String> {
         unsafe {
-            let scene = ColorTarget::new(gl, resolution)?;
-            let output = ColorTarget::new(gl, side)?;
+            let scene = ColorTarget::new(gl, [resolution; 2])?;
             let maximum = gl.get_parameter_i32(glow::MAX_SAMPLES);
             let budget = SAMPLE_BUDGET / (resolution as usize * resolution as usize * 8);
             let limit = maximum.min(requested.msaa() as i32).min(budget as i32);
             let mut msaa = None;
             for candidate in [4, 2].into_iter().filter(|&samples| samples <= limit) {
-                msaa = Multisample::new(gl, resolution, candidate)?;
+                msaa = Multisample::new(gl, extent, candidate)?;
                 if msaa.is_some() {
                     break;
                 }
@@ -651,15 +894,38 @@ impl Targets {
                 None
             };
             Ok(Self {
+                extent: if msaa.is_some() {
+                    extent
+                } else {
+                    [resolution; 2]
+                },
                 scene,
                 depth,
-                output,
+                output: None,
+                output_size: [0; 2],
                 msaa,
                 resolution,
                 side,
                 requested,
             })
         }
+    }
+
+    unsafe fn ensure_output(&mut self, gl: &glow::Context, size: [i32; 2]) -> Result<(), String> {
+        if size[0] <= self.output_size[0] && size[1] <= self.output_size[1] {
+            return Ok(());
+        }
+        let extent = std::array::from_fn(|i| {
+            self.output_size[i].max(((size[i] + 63) / 64 * 64).min(self.side))
+        });
+        unsafe {
+            let output = ColorTarget::new(gl, extent)?;
+            if let Some(old) = self.output.replace(output) {
+                old.delete(gl);
+            }
+        }
+        self.output_size = extent;
+        Ok(())
     }
 
     fn samples(&self) -> u32 {
@@ -672,21 +938,22 @@ impl Targets {
             .map_or(self.scene.frame, |target| target.frame)
     }
 
-    unsafe fn resolve(&self, gl: &glow::Context) {
+    unsafe fn resolve(&self, gl: &glow::Context, area: ReadRect) {
         if let Some(target) = &self.msaa {
-            let side = self.resolution;
+            let (x, y) = (area.left, area.top);
+            let (right, bottom) = (x + area.width, y + area.height);
             unsafe {
                 gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target.frame));
                 gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.scene.frame));
                 gl.blit_framebuffer(
-                    0,
-                    0,
-                    side,
-                    side,
-                    0,
-                    0,
-                    side,
-                    side,
+                    x,
+                    y,
+                    right,
+                    bottom,
+                    x,
+                    y,
+                    right,
+                    bottom,
                     glow::COLOR_BUFFER_BIT,
                     glow::NEAREST,
                 );
@@ -697,7 +964,9 @@ impl Targets {
     unsafe fn delete(self, gl: &glow::Context) {
         unsafe {
             self.scene.delete(gl);
-            self.output.delete(gl);
+            if let Some(output) = self.output {
+                output.delete(gl);
+            }
             if let Some(target) = self.msaa {
                 target.delete(gl);
             }

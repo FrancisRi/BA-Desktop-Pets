@@ -203,12 +203,13 @@ internal sealed class MainWindow : NativeWindow
     {
         this.state = state;
         var mode = Controls.Mode(state.Property("value").String("mode"));
-        subtitle.Text = $"{state.String("name", "桌面角色")}  ·  {mode}模式  ·  {state.Integer("activeCount")} 个角色已显示";
+        var summary = $"{state.String("name", "桌面角色")}  ·  {mode}模式  ·  {state.Integer("activeCount")} 个角色已显示";
         var source = state.String("buildSource");
         if (source.Length >= 7)
-            subtitle.Text += $"  ·  {source[..7]}{(source.EndsWith("-dirty", StringComparison.Ordinal) ? "（本地修改）" : "")}";
-        status.Text = message;
-        sampling.Text = samples;
+            summary += $"  ·  {source[..7]}{(source.EndsWith("-dirty", StringComparison.Ordinal) ? "（本地修改）" : "")}";
+        if (subtitle.Text != summary) subtitle.Text = summary;
+        if (status.Text != message) status.Text = message;
+        if (sampling.Text != samples) sampling.Text = samples;
         import.IsEnabled = !state.Boolean("busy");
         progress.Visibility = state.Boolean("busy") ? Visibility.Visible : Visibility.Collapsed;
         progress.Value = state.Integer("percent");
@@ -248,7 +249,7 @@ internal sealed class MainWindow : NativeWindow
     private void BubbleLabels()
     {
         opacityLabel.Text = $"{opacity.Value:0}%";
-        blurLabel.Text = $"{blur.Value:0} px";
+        blurLabel.Text = $"{blur.Value:0}/24";
         idleTimeLabel.Text = idleTime.Value == 0 ? "自动" : $"{idleTime.Value:0} 秒";
     }
 

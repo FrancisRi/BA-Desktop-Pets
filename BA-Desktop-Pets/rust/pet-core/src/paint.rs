@@ -406,6 +406,10 @@ pub(crate) struct SceneProjection {
     pub scale: f32,
     pub projection: Projection,
     span: Vec2,
+    #[cfg(windows)]
+    pub screen_bounds: (Vec2, Vec2),
+    #[cfg(windows)]
+    pub depth_bounds: (f32, f32),
 }
 
 pub(crate) fn prepare(
@@ -449,37 +453,39 @@ pub(crate) fn prepare(
             )
         }
     };
-    let project_mesh = |index: usize, extrude: Option<f32>| -> Vec<ScreenVertex> {
-        let surface = &model.surfaces[index];
-        if !pose.visible[index] || extrude.is_some() && pose.normals[index].is_empty() {
-            return Vec::new();
-        }
-        surface
-            .points
-            .iter()
-            .zip(&pose.positions[index])
-            .enumerate()
-            .map(|(vertex_index, (vertex, position))| {
-                let mut position = *position;
-                if let Some(width) = extrude {
-                    let distance = if let Some(camera) = &desk {
-                        -camera.project(position).1 * width / (camera.focal * camera.fit)
-                    } else {
-                        width / (pixels_per_unit * output_scale)
-                    };
-                    position += pose.normals[index][vertex_index] * distance;
-                }
-                let (point, depth) = project(position);
-                ScreenVertex {
-                    point,
-                    depth,
-                    clip_w: if desk.is_some() { -depth } else { 1.0 },
-                    uv: vertex.uv,
-                    color: vertex.color,
-                }
-            })
-            .collect()
-    };
+    let project_mesh =
+        |index: usize, extrude: Option<(f32, &[ScreenVertex])>| -> Vec<ScreenVertex> {
+            let surface = &model.surfaces[index];
+            if !pose.visible[index] || extrude.is_some() && pose.normals[index].is_empty() {
+                return Vec::new();
+            }
+            surface
+                .points
+                .iter()
+                .zip(&pose.positions[index])
+                .enumerate()
+                .map(|(vertex_index, (vertex, position))| {
+                    let mut position = *position;
+                    if let Some((width, body)) = extrude {
+                        let distance = if let Some(camera) = &desk {
+                            // Reuse the exact depth from the non-extruded vertex.
+                            -body[vertex_index].depth * width / (camera.focal * camera.fit)
+                        } else {
+                            width / (pixels_per_unit * output_scale)
+                        };
+                        position += pose.normals[index][vertex_index] * distance;
+                    }
+                    let (point, depth) = project(position);
+                    ScreenVertex {
+                        point,
+                        depth,
+                        clip_w: if desk.is_some() { -depth } else { 1.0 },
+                        uv: vertex.uv,
+                        color: vertex.color,
+                    }
+                })
+                .collect()
+        };
     let mut vertices: Vec<Vec<_>> = model
         .surfaces
         .iter()
@@ -490,25 +496,37 @@ pub(crate) fn prepare(
         && pose.normals.iter().any(|part| !part.is_empty())
     {
         (0..model.surfaces.len())
-            .map(|index| project_mesh(index, Some(1.522 * width)))
+            .map(|index| project_mesh(index, Some((1.522 * width, &vertices[index]))))
             .collect()
     } else {
         Vec::new()
     };
     // Fit the crop to the deformed mesh. The desktop camera stays fixed, and
     // adjusting the crop origin must never move the model by a fractional DIB pixel.
-    let (image_offset, image_span) = crop_info(
-        vertices
-            .iter()
-            .chain(&hull)
-            .flatten()
-            .map(|vertex| vertex.point),
-        mid,
-    );
+    // Measure projection and depth together. The GL uploader needs the
+    // same extrema, so it need not scan both meshes two more times.
+    let mut low = Vec2::splat(f32::INFINITY);
+    let mut high = Vec2::splat(f32::NEG_INFINITY);
+    #[cfg(windows)]
+    let mut depth_bounds = (f32::INFINITY, f32::NEG_INFINITY);
+    for vertex in vertices.iter().chain(&hull).flatten() {
+        if vertex.point.is_finite() {
+            low = low.min(vertex.point);
+            high = high.max(vertex.point);
+        }
+        #[cfg(windows)]
+        {
+            depth_bounds.0 = depth_bounds.0.min(vertex.depth);
+            depth_bounds.1 = depth_bounds.1.max(vertex.depth);
+        }
+    }
+    let (image_offset, image_span) = crop_info(low, high, mid);
     let output_offset = (image_offset * output_scale).round();
     let offset = output_offset / output_scale;
-    for vertex in vertices.iter_mut().chain(&mut hull).flatten() {
-        vertex.point -= offset;
+    if offset != Vec2::ZERO {
+        for vertex in vertices.iter_mut().chain(&mut hull).flatten() {
+            vertex.point -= offset;
+        }
     }
     let projection = Projection {
         eyes: pose
@@ -526,6 +544,10 @@ pub(crate) fn prepare(
         }),
         projection,
         span: image_span * output_scale,
+        #[cfg(windows)]
+        screen_bounds: (low - offset, high - offset),
+        #[cfg(windows)]
+        depth_bounds,
     }
 }
 
@@ -619,11 +641,7 @@ pub(crate) fn downsample(color: &[[u8; 4]], output: &mut [u8], side: usize, samp
     }
 }
 
-fn crop_info(points: impl Iterator<Item = Vec2>, midpoint: f32) -> (Vec2, Vec2) {
-    let (low, high) = points.filter(|point| point.is_finite()).fold(
-        (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)),
-        |(low, high), point| (low.min(point), high.max(point)),
-    );
+fn crop_info(low: Vec2, high: Vec2, midpoint: f32) -> (Vec2, Vec2) {
     if !low.is_finite() {
         return (Vec2::ZERO, Vec2::ZERO);
     }
