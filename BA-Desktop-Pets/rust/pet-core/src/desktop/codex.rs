@@ -6,11 +6,14 @@ use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
     time::{Duration, Instant},
 };
 
 const PAGE_SCAN: Duration = Duration::from_millis(1500);
-const POLL: Duration = Duration::from_millis(400);
+const POLL: Duration = Duration::from_millis(75);
+const FOLDER_SCAN: Duration = Duration::from_millis(375);
 const STALE: Duration = Duration::from_secs(3600);
 const BLOCK: usize = 64 * 1024;
 
@@ -70,8 +73,7 @@ pub struct Update {
 
 pub struct Codex {
     sessions: Option<PathBuf>,
-    trackers: HashMap<String, Track>,
-    next_poll: Instant,
+    watcher: Option<Watcher>,
 }
 
 impl Default for Codex {
@@ -84,14 +86,103 @@ impl Default for Codex {
             .map(|home| home.join("sessions"));
         Self {
             sessions,
-            trackers: HashMap::new(),
-            next_poll: Instant::now(),
+            watcher: None,
+        }
+    }
+}
+
+struct Watcher {
+    requests: mpsc::SyncSender<Request>,
+    updates: mpsc::Receiver<Update>,
+}
+
+struct Request {
+    turn: String,
+    path: Option<PathBuf>,
+    session: Option<String>,
+    completion: Option<String>,
+}
+
+impl Watcher {
+    fn start(root: PathBuf) -> std::io::Result<Self> {
+        let (requests, input) = mpsc::sync_channel::<Request>(128);
+        let (output, updates) = mpsc::sync_channel(128);
+        thread::Builder::new()
+            .name("codex-transcripts".into())
+            .spawn(move || Self::watch(root, input, output))?;
+        Ok(Self { requests, updates })
+    }
+
+    fn watch(root: PathBuf, input: mpsc::Receiver<Request>, output: mpsc::SyncSender<Update>) {
+        let mut trackers = HashMap::<String, Track>::new();
+        loop {
+            // Park indefinitely when idle. New hooks wake the reader even
+            // if it was waiting for the next transcript check.
+            let request = match trackers.values().map(|t| t.next_poll).min() {
+                None => match input.recv() {
+                    Ok(request) => Some(request),
+                    Err(_) => break,
+                },
+                Some(deadline) => {
+                    match input.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                        Ok(request) => Some(request),
+                        Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            };
+            let now = Instant::now();
+            for request in request.into_iter().chain(input.try_iter().take(127)) {
+                let track = trackers
+                    .entry(request.turn)
+                    .or_insert_with(|| Track::new(now));
+                if track.session.is_none() {
+                    track.session = request.session;
+                }
+                if track.path.is_none() {
+                    track.path = request.path;
+                }
+                if request.completion.is_some() {
+                    track.completion = request.completion;
+                }
+                track.next_poll = now;
+            }
+            let mut batch = Vec::new();
+            trackers.retain(|turn, track| {
+                if now < track.next_poll {
+                    return true;
+                }
+                // One chunk per turn per pass, then immediately continue
+                // any backlog without holding up other turns or painting.
+                let caught_up = track.poll(&root, turn, now, &mut batch);
+                if caught_up && let Some(text) = track.completion.take() {
+                    batch.push(Update {
+                        text,
+                        finished: true,
+                    });
+                    return false;
+                }
+                track.next_poll = if track.ended {
+                    track.touched + STALE
+                } else if track.path.is_none() {
+                    track.next_page
+                } else if caught_up {
+                    now + POLL
+                } else {
+                    now
+                };
+                now.duration_since(track.touched) < STALE
+            });
+            for update in batch {
+                if output.send(update).is_err() {
+                    return;
+                }
+            }
         }
     }
 }
 
 impl Codex {
-    // Completion carries the visible assistant reply after pending commentary.
     pub fn track(&mut self, link: Link, completion: Option<String>) -> bool {
         if link.turn.is_empty() || link.turn.len() > 256 {
             return false;
@@ -104,45 +195,36 @@ impl Codex {
         if path.is_none() && session.is_none() {
             return false;
         }
-        let now = Instant::now();
-        let track = self
-            .trackers
-            .entry(link.turn)
-            .or_insert_with(|| Track::new(now));
-        if track.session.is_none() {
-            track.session = session;
+        if self.watcher.is_none() {
+            self.watcher = Watcher::start(root.clone()).ok();
         }
-        if track.path.is_none() {
-            track.path = path;
+        let Some(watcher) = &self.watcher else {
+            return false;
+        };
+        // Never block the window thread. If unavailable, the caller can
+        // still enqueue the hook's original completion directly.
+        let request = Request {
+            turn: link.turn,
+            path,
+            session,
+            completion,
+        };
+        match watcher.requests.try_send(request) {
+            Ok(()) => true,
+            Err(mpsc::TrySendError::Full(_)) => false,
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.watcher = None;
+                false
+            }
         }
-        if completion.is_some() {
-            track.completion = completion;
-        }
-        true
     }
 
-    pub fn read(&mut self) -> Vec<Update> {
-        let Some(root) = &self.sessions else {
-            return Vec::new();
-        };
-        let now = Instant::now();
-        if now < self.next_poll || self.trackers.is_empty() {
-            return Vec::new();
-        }
-        self.next_poll = now + POLL;
-        let mut updates = Vec::new();
-        self.trackers.retain(|turn, track| {
-            let caught_up = track.poll(root, turn, now, &mut updates);
-            if caught_up && let Some(completion) = track.completion.take() {
-                updates.push(Update {
-                    text: completion,
-                    finished: true,
-                });
-                return false;
-            }
-            now.duration_since(track.touched) < STALE
-        });
-        updates
+    pub fn read(&self) -> Vec<Update> {
+        self.watcher
+            .iter()
+            .flat_map(|w| w.updates.try_iter())
+            .take(128)
+            .collect()
     }
 }
 
@@ -157,6 +239,7 @@ struct Track {
     seen: HashSet<String>,
     touched: Instant,
     next_page: Instant,
+    next_poll: Instant,
     completion: Option<String>,
 }
 
@@ -173,6 +256,7 @@ impl Track {
             seen: HashSet::new(),
             touched: now,
             next_page: now,
+            next_poll: now,
             completion: None,
         }
     }
@@ -188,8 +272,13 @@ impl Track {
         if let Some(session) = &self.session
             && (now >= self.next_page || self.completion.is_some())
         {
-            self.next_page = now + PAGE_SCAN;
             let folder = self.path.as_ref().and_then(|path| path.parent());
+            self.next_page = now
+                + if folder.is_some() {
+                    FOLDER_SCAN
+                } else {
+                    PAGE_SCAN
+                };
             if let Some(page) = newest(root, folder, session)
                 && self.path.as_ref() != Some(&page)
             {
@@ -205,10 +294,20 @@ impl Track {
     }
 
     fn read_page(&mut self, turn: &str, now: Instant, updates: &mut Vec<Update>) -> bool {
-        let Some(mut file) = self.path.as_ref().and_then(|path| File::open(path).ok()) else {
+        let Some(path) = &self.path else {
             return true;
         };
-        if file.metadata().is_ok_and(|meta| meta.len() < self.offset) {
+        // The common idle case needs neither an open handle nor a read buffer.
+        let Ok(metadata) = path.metadata() else {
+            return true;
+        };
+        if metadata.len() == self.offset {
+            return true;
+        }
+        let Ok(mut file) = File::open(path) else {
+            return true;
+        };
+        if metadata.len() < self.offset {
             self.offset = 0;
             self.line.clear();
             self.too_long = false;
@@ -355,4 +454,88 @@ fn newest(root: &Path, folder: Option<&Path>, session: &str) -> Option<PathBuf> 
         }
     }
     latest.and_then(|(_, path)| permitted(root, &path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn progress(text: &str) -> String {
+        serde_json::json!({"type":"response_item","payload":{
+            "type":"message","role":"assistant","phase":"commentary",
+            "content":[{"type":"output_text","text":text}]
+        }})
+        .to_string()
+    }
+
+    #[test]
+    fn backlog_delivers_only_this_turn_once_before_completion() {
+        let root = env::temp_dir().join(format!("ba-codex-burst-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("rollout-test.jsonl");
+        let mut file = File::create(&path).unwrap();
+        writeln!(file, "{}", progress("other turn")).unwrap();
+        file.write_all(&vec![b'x'; BLOCK * 12]).unwrap();
+        writeln!(
+            file,
+            "\n{}",
+            serde_json::json!({"type":"event_msg","payload":{
+                "type":"task_started","turn_id":"current"
+            }})
+        )
+        .unwrap();
+        for text in ["one", "one", "two"] {
+            writeln!(file, "{}", progress(text)).unwrap();
+        }
+        drop(file);
+        let mut codex = Codex {
+            sessions: Some(root.clone()),
+            watcher: None,
+        };
+        let link = Link {
+            turn: "current".into(),
+            transcript: path,
+            ..Default::default()
+        };
+        assert!(codex.track(link.clone(), None));
+        assert!(codex.track(link, Some("done".into())));
+        let updates = &codex.watcher.as_ref().unwrap().updates;
+        for (text, finished) in [("one", false), ("two", false), ("done", true)] {
+            let actual = updates.recv_timeout(Duration::from_secs(4)).unwrap();
+            assert_eq!((actual.text.as_str(), actual.finished), (text, finished));
+        }
+        drop(codex);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn partial_line_survives_idle_polls_and_truncation_resets_cursor() {
+        let path = env::temp_dir().join(format!("rollout-partial-{}.jsonl", std::process::id()));
+        let now = Instant::now();
+        let mut track = Track::new(now);
+        track.path = Some(path.clone());
+        track.owns_turn = true;
+        let line = progress("partial");
+        fs::write(&path, &line[..20]).unwrap();
+        let mut updates = Vec::new();
+        for _ in 0..2 {
+            assert!(track.read_page("current", now, &mut updates));
+            assert!(updates.is_empty());
+        }
+        writeln!(
+            fs::OpenOptions::new().append(true).open(&path).unwrap(),
+            "{}",
+            &line[20..]
+        )
+        .unwrap();
+        assert!(track.read_page("current", now, &mut updates));
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].text, "partial");
+        fs::write(&path, b"").unwrap();
+        assert!(track.read_page("current", now, &mut updates));
+        assert_eq!(track.offset, 0);
+        assert!(!track.owns_turn);
+        fs::remove_file(path).unwrap();
+    }
 }

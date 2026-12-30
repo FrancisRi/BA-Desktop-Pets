@@ -43,6 +43,7 @@
 ./build.ps1 -Test -Offline
 python ./rust/pet-core/tests/windows_smoke.py './build-rust-pet/product/BA Desktop Pets.exe'
 python ./rust/pet-core/tests/windows_bubble.py './build-rust-pet/product/BA Desktop Pets.exe'
+python ./rust/pet-core/tests/windows_latency.py './build-rust-pet/product/BA Desktop Pets.exe'
 ./package.ps1 -Offline -SkipBuild
 python ./rust/pet-core/tests/windows_smoke.py ./build-rust-pet/packages/BA-Desktop-Pets-2.0.2/BA-Desktop-Pets-2.0.2-x64.exe
 python ./rust/pet-core/tests/windows_motion.py './build-rust-pet/product/BA Desktop Pets.exe'
@@ -50,6 +51,8 @@ python ./rust/pet-core/tests/windows_menu.py './build-rust-pet/product/BA Deskto
 ```
 
 桌面回归需要交互式 Windows 会话和可用的 UI Automation。它在独立目录中创建资料、测试模型及 Agent 配置。设置 `BA_DESKTOP_PETS_IMPORT_CHECK_DIR` 可把额外 GLB 加入动画采样及透明帧检查。单文件回归同时校验清单中的每个解压文件。
+
+气泡延迟测试使用隔离配置和 10 MiB 的模拟 Codex 历史，从发送窗口消息或追加记录开始计时，到对应标题的气泡窗口可见为止，不含外部 Hook 启动和显示器刷新时间。Codex 记录由后台线程分块追读，追上后每 75 毫秒检查文件长度。新 Hook 会唤醒读取线程，最后一个任务完成后线程休眠。
 
 菜单层级回归分别使用一个和两个角色，检查普通窗口激活、菜单反复打开和从设置返回后的实际窗口顺序。实际重启后还需用浏览器或资源管理器覆盖角色区域，确认桌宠保持置顶。散步回位回归检查落点保持不动、每步转向幅度受限、转身期间使用行走动画，最终朝向为正面。
 

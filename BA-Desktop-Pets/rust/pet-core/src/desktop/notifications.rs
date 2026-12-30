@@ -111,16 +111,20 @@ impl Notice {
     }
 
     fn expired(&self, elapsed: u128, idle_seconds: u64, next: Option<&Notice>) -> bool {
-        let duration = if next.is_none() && idle_seconds > 0 {
+        // Only the last message uses the idle preference. Pending messages
+        // advance in order, without waiting through the entire idle duration.
+        let duration = if let Some(next) = next {
+            match (&self.phase, &next.phase) {
+                (Phase::Start, _) | (_, Phase::Start) => 450,
+                (Phase::Progress, _) => 800,
+                _ => (1000 + self.text.encode_utf16().count() * 8).clamp(1200, 2500) as u128,
+            }
+        } else if idle_seconds > 0 {
             u128::from(idle_seconds.min(MAX_IDLE_SECONDS)) * 1000
         } else {
             (4500 + self.text.encode_utf16().count() * 24).clamp(5000, 11000) as u128
         };
-        let advance = next.is_some_and(|next| {
-            matches!(self.phase, Phase::Start | Phase::Progress)
-                || matches!(next.phase, Phase::Start)
-        });
-        elapsed >= duration || (elapsed >= 1300 && advance)
+        elapsed >= duration
     }
 }
 
@@ -737,18 +741,28 @@ mod tests {
         assert!(message.expired(2000, 2, None));
         assert!(!message.expired(59000, 60, None));
         assert!(message.expired(60000, 60, None));
-        assert!(message.expired(5000, 60, Some(&Notice::preview())));
+        assert!(!message.expired(1199, 60, Some(&Notice::preview())));
+        assert!(message.expired(1200, 60, Some(&Notice::preview())));
+        let start = Notice {
+            phase: Phase::Start,
+            ..Notice::preview()
+        };
+        assert!(!start.expired(449, 300, Some(&message)));
+        assert!(start.expired(450, 300, Some(&message)));
+        assert!(message.expired(450, 300, Some(&start)));
         let progress = Notice {
             phase: Phase::Progress,
             ..Notice::preview()
         };
-        assert!(!progress.expired(1299, 300, Some(&message)));
-        assert!(progress.expired(1300, 300, Some(&message)));
+        assert!(!progress.expired(799, 300, Some(&message)));
+        assert!(progress.expired(800, 300, Some(&message)));
         let long = Notice {
             text: "字".repeat(1000),
             ..Notice::preview()
         };
         assert!(!long.expired(10999, 0, None));
         assert!(long.expired(11000, 0, None));
+        assert!(!long.expired(2499, 0, Some(&message)));
+        assert!(long.expired(2500, 0, Some(&message)));
     }
 }
