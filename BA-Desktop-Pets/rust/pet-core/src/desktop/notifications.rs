@@ -4,12 +4,12 @@ use super::{
     codex::{self, Codex, Link},
     platform::{self, Surface},
 };
-use ba_desktop_pets_core::WorkArea;
+use ba_desktop_pets_core::{Action, Event, Mode, Playback, WorkArea};
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
     io::{self, Read, Write},
     path::Path,
@@ -40,6 +40,107 @@ pub struct Notice {
 }
 
 pub const MAX_IDLE_SECONDS: u64 = 300;
+pub const DEFAULT_START: &str = "任务开始了哦...";
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum SubmitAction {
+    Bubble,
+    Animation,
+    Mode,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Animation {
+    #[default]
+    HeadPat,
+    Ex,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(default)]
+pub struct PromptSubmit {
+    actions: BTreeSet<SubmitAction>,
+    text: String,
+    animation: Animation,
+    mode: Mode,
+}
+
+impl Default for PromptSubmit {
+    fn default() -> Self {
+        Self {
+            actions: BTreeSet::from([SubmitAction::Bubble]),
+            text: DEFAULT_START.into(),
+            animation: Animation::HeadPat,
+            mode: Mode::Cafe,
+        }
+    }
+}
+
+impl PromptSubmit {
+    pub fn from_value(value: &Value) -> Self {
+        let mut settings = Self::deserialize(value).unwrap_or_default();
+        // An explicit empty selection silences starts, even if an old key remains.
+        if value.get("actions").is_none()
+            && let Ok(action) = SubmitAction::deserialize(&value["action"])
+        {
+            settings.actions = BTreeSet::from([action]);
+        }
+        let text = settings.text.trim();
+        settings.text = if text.is_empty() || text.chars().any(char::is_control) {
+            DEFAULT_START.to_owned()
+        } else {
+            text.chars().take(120).collect()
+        };
+        settings
+    }
+
+    fn response(&self) -> PromptResponse {
+        PromptResponse {
+            mode: self
+                .actions
+                .contains(&SubmitAction::Mode)
+                .then_some(self.mode),
+            animation: self
+                .actions
+                .contains(&SubmitAction::Animation)
+                .then_some(self.animation),
+        }
+    }
+}
+
+// Each actor keeps at most one pending response. A burst of submissions
+// cannot restart a one-shot every frame or build up a long animation queue.
+#[derive(Default)]
+pub struct PromptResponse {
+    mode: Option<Mode>,
+    animation: Option<Animation>,
+}
+
+impl PromptResponse {
+    pub fn advance(&mut self, actor: &mut Playback) -> bool {
+        if (self.mode.is_none() && self.animation.is_none())
+            || matches!(actor.action(), Action::Lift | Action::Jump)
+            || (self.animation.is_some() && matches!(actor.action(), Action::React | Action::Skill))
+        {
+            return false;
+        }
+        // set_mode resets playback, so always switch first. An unsupported
+        // mode leaves the actor in its current mode and still allows animation.
+        let changed = self
+            .mode
+            .take()
+            .is_some_and(|mode| actor.mode() != mode && actor.set_mode(mode));
+        if let Some(animation) = self.animation.take() {
+            actor.event(match animation {
+                Animation::HeadPat => Event::HeadPat,
+                Animation::Ex => Event::Skill,
+            });
+        }
+        changed
+    }
+}
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -82,7 +183,9 @@ impl Notice {
         notice.text = notice.text.trim().chars().take(1600).collect();
         if notice.text.is_empty() {
             notice.text = match notice.phase {
-                Phase::Start => "任务开始了哦...",
+                // An empty start represents a prompt submission. Explicit text
+                // from --notify is a caller-supplied message and stays intact.
+                Phase::Start => "",
                 Phase::End => "任务已完成。",
                 Phase::Interrupt => "任务已中断。",
                 Phase::Error => "任务执行失败。",
@@ -280,7 +383,16 @@ impl Bubbles {
         true
     }
 
-    pub fn push(&mut self, mut notice: Notice) {
+    pub fn push(&mut self, notice: Notice) {
+        self.receive(notice, &Value::Null, None);
+    }
+
+    pub fn receive(
+        &mut self,
+        mut notice: Notice,
+        options: &Value,
+        pending: Option<&mut PromptResponse>,
+    ) {
         if notice.source == "Codex"
             && let Some(link) = notice.codex.as_ref()
             && self.is_prediction_turn(link)
@@ -309,6 +421,18 @@ impl Bubbles {
             {
                 return;
             }
+        }
+        // Filter predictions and start transcript tracking before replacing
+        // the start bubble. Progress and final replies still need the tracker.
+        if matches!(notice.phase, Phase::Start) && notice.text.is_empty() {
+            let submit = PromptSubmit::from_value(&options["promptSubmit"]);
+            if let Some(pending) = pending {
+                *pending = submit.response();
+            }
+            if !submit.actions.contains(&SubmitAction::Bubble) {
+                return;
+            }
+            notice.text = submit.text;
         }
         notice.enqueue(&mut self.waiting);
     }
@@ -581,8 +705,178 @@ impl Theme {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bubbles, Notice, Phase, adapt};
+    use super::{Bubbles, Notice, Phase, PromptResponse, adapt};
+    use ba_desktop_pets_core::{Action, Event, Mode, Model, Playback};
     use serde_json::{Value, json};
+
+    #[test]
+    fn prompt_preferences_only_replace_generated_starts() {
+        let mut bubbles = Bubbles::default();
+        let options = json!({"promptSubmit":{"text":"  收到啦！  "}});
+        for (preset, event) in [
+            ("codex", "UserPromptSubmit"),
+            ("claude-code", "UserPromptSubmit"),
+            ("cursor", "beforeSubmitPrompt"),
+        ] {
+            let wire = adapt(preset, &json!({"hook_event_name":event})).unwrap();
+            bubbles.receive(
+                Notice::parse(wire.to_string().as_bytes()).unwrap(),
+                &options,
+                None,
+            );
+        }
+        let silent = json!({"promptSubmit":{"actions":[]}});
+        for phase in ["start", "progress", "end", "interrupt", "error"] {
+            let wire = json!({"phase":phase, "text":phase});
+            bubbles.receive(
+                Notice::parse(wire.to_string().as_bytes()).unwrap(),
+                &silent,
+                None,
+            );
+        }
+        assert_eq!(
+            bubbles.waiting.iter().map(Notice::body).collect::<Vec<_>>(),
+            [
+                "收到啦！",
+                "Claude Code · 收到啦！",
+                "Cursor · 收到啦！",
+                "start",
+                "progress",
+                "end",
+                "interrupt",
+                "error"
+            ]
+        );
+    }
+
+    #[test]
+    fn prompt_actions_skip_predictions_and_play_once_in_each_mode() {
+        let model = Model::load(include_bytes!("../../../../assets/Reisa.glb")).unwrap();
+        let mut player = Playback::new(&model, Mode::Cafe, 42);
+        let mut bubbles = Bubbles::default();
+        let mut pending = PromptResponse::default();
+        let start = || Notice::parse(br#"{"source":"Codex","phase":"start"}"#).unwrap();
+        for mode in [Mode::Battle, Mode::Formation, Mode::Cafe] {
+            let options =
+                json!({"promptSubmit":{"actions":["mode","animation","bubble"],"mode":mode}});
+            let prediction = Notice::parse(br#"{"source":"Codex","phase":"start","codex":{"session":"s","turn":"t","transcript":"","composer_prediction":true}}"#).unwrap();
+            bubbles.receive(prediction, &options, Some(&mut pending));
+            assert!(!pending.advance(&mut player));
+            assert_eq!(player.action(), Action::Idle);
+            assert_ne!(player.mode(), mode);
+            for (animation, clip) in [("headpat", "Cafe_Reaction"), ("ex", "Exs")] {
+                let options = json!({"promptSubmit":{"actions":["mode","animation"],"mode":mode,"animation":animation}});
+                let changing = player.mode() != mode;
+                bubbles.receive(start(), &options, Some(&mut pending));
+                assert_eq!(pending.advance(&mut player), changing);
+                assert_eq!(player.mode(), mode);
+                assert_eq!(player.clip_name(), Some(clip));
+                let generation = player.presentation_pose(0.0).generation;
+                for _ in 0..1500 {
+                    player.tick(0.008);
+                }
+                assert_eq!(player.action(), Action::Idle);
+                assert_eq!(player.presentation_pose(0.0).generation, generation + 1);
+                assert_eq!(player.mode(), mode);
+            }
+        }
+        assert!(bubbles.waiting.is_empty());
+    }
+
+    #[test]
+    fn prompt_actions_are_independent_in_all_eight_combinations() {
+        let model = Model::load(include_bytes!("../../../../assets/Reisa.glb")).unwrap();
+        for mask in 0..8 {
+            let mut player = Playback::new(&model, Mode::Cafe, 42);
+            let mut bubbles = Bubbles::default();
+            let mut pending = PromptResponse::default();
+            let actions: Vec<_> = ["bubble", "animation", "mode"]
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, name)| (mask & (1 << i) != 0).then_some(name))
+                .collect();
+            let options = json!({"promptSubmit":{"actions":actions,"text":"出发！","mode":"battle","animation":"ex"}});
+            let start = Notice::parse(br#"{"phase":"start"}"#).unwrap();
+            bubbles.receive(start, &options, Some(&mut pending));
+            assert_eq!(
+                bubbles.waiting.pop_front().map(|n| n.text),
+                (mask & 1 != 0).then(|| "出发！".to_owned())
+            );
+            assert_eq!(pending.advance(&mut player), mask & 4 != 0);
+            assert_eq!(player.mode() == Mode::Battle, mask & 4 != 0);
+            assert_eq!(player.action() == Action::Skill, mask & 2 != 0);
+            let pose = player.presentation_pose(0.0);
+            assert!(!pending.advance(&mut player));
+            assert_eq!(player.presentation_pose(0.0), pose);
+        }
+    }
+
+    #[test]
+    fn missing_mode_or_clip_does_not_cancel_other_responses() {
+        let mut bytes = include_bytes!("../../../../assets/Reisa.glb").to_vec();
+        let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let chunk = &mut bytes[20..20 + len];
+        let mut doc: Value = serde_json::from_slice(chunk).unwrap();
+        doc["animations"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|clip| clip["name"].as_str().unwrap().starts_with("Cafe_"));
+        let smaller = serde_json::to_vec(&doc).unwrap();
+        chunk.fill(b' ');
+        chunk[..smaller.len()].copy_from_slice(&smaller);
+        let mut player = Playback::new(&Model::load(&bytes).unwrap(), Mode::Cafe, 42);
+        let mut bubbles = Bubbles::default();
+        let mut pending = PromptResponse::default();
+        let mut options =
+            json!({"promptSubmit":{"actions":["animation","mode","bubble"],"mode":"battle"}});
+        let start = || Notice::parse(br#"{"phase":"start"}"#).unwrap();
+        bubbles.receive(start(), &options, Some(&mut pending));
+        assert!(!pending.advance(&mut player));
+        assert_eq!(player.mode(), Mode::Cafe);
+        assert_eq!(player.action(), Action::React);
+        let full = Model::load(include_bytes!("../../../../assets/Reisa.glb")).unwrap();
+        let mut player = Playback::new(&full, Mode::Cafe, 42);
+        player.set_cafe_clips("Cafe_Idle", None, None, &[]);
+        options["promptSubmit"]["actions"] = json!(["mode", "bubble", "animation", "bubble"]);
+        bubbles.receive(start(), &options, Some(&mut pending));
+        assert!(pending.advance(&mut player));
+        assert_eq!(player.mode(), Mode::Battle);
+        assert_eq!(player.action(), Action::Idle);
+        assert_eq!(bubbles.waiting.len(), 2);
+    }
+
+    #[test]
+    fn submissions_during_drag_and_playback_keep_only_one_deferred_response() {
+        let model = Model::load(include_bytes!("../../../../assets/Reisa.glb")).unwrap();
+        let mut player = Playback::new(&model, Mode::Cafe, 42);
+        let mut bubbles = Bubbles::default();
+        let mut pending = PromptResponse::default();
+        let options =
+            json!({"promptSubmit":{"actions":["mode","animation","bubble"],"mode":"battle"}});
+        let start = || Notice::parse(br#"{"phase":"start"}"#).unwrap();
+        player.event(Event::Lift);
+        bubbles.receive(start(), &options, Some(&mut pending));
+        assert!(!pending.advance(&mut player));
+        assert_eq!(player.action(), Action::Lift);
+        assert_eq!(player.mode(), Mode::Cafe);
+        assert_eq!(bubbles.waiting.len(), 1);
+        player.event(Event::Drop);
+        assert!(pending.advance(&mut player));
+        let generation = player.presentation_pose(0.0).generation;
+        for _ in 0..4 {
+            player.tick(0.008);
+            bubbles.receive(start(), &options, Some(&mut pending));
+            assert!(!pending.advance(&mut player));
+            assert_eq!(player.presentation_pose(0.0).generation, generation);
+        }
+        for _ in 0..3000 {
+            player.tick(0.008);
+            assert!(!pending.advance(&mut player));
+        }
+        assert_eq!(player.presentation_pose(0.0).generation, generation + 3);
+        assert_eq!(player.action(), Action::Idle);
+        assert_eq!(bubbles.waiting.len(), 5);
+    }
 
     #[test]
     fn full_queue_keeps_terminal_events_in_order() {

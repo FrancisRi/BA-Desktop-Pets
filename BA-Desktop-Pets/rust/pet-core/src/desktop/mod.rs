@@ -23,7 +23,7 @@ use ba_desktop_pets_core::{
 };
 use glam::Vec2;
 use gui::Gui;
-use notifications::{Bubbles, Hook, Notice};
+use notifications::{Bubbles, Hook, Notice, PromptResponse};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -275,6 +275,7 @@ struct Actor {
     motion: Motion,
     body_width_ratio: f32,
     playback: Playback,
+    prompt_response: PromptResponse,
     compositor: Option<composition::Presenter>,
     surface: platform::Surface,
     gaze_height: Option<f32>,
@@ -319,6 +320,7 @@ impl Actor {
             sampling: None,
             motion,
             playback,
+            prompt_response: PromptResponse::default(),
             surface,
             compositor,
             presented: 0,
@@ -768,7 +770,19 @@ impl Desktop {
             }
         }
         for notice in platform::take_notices() {
-            self.bubbles.push(notice);
+            let pending = self
+                .actors
+                .first_mut()
+                .map(|actor| &mut actor.prompt_response);
+            self.bubbles.receive(notice, &self.profile.options, pending);
+        }
+        if let Some(actor) = self.actors.first_mut()
+            && actor.press.is_none()
+            && !self.menu_open
+            && actor.prompt_response.advance(&mut actor.playback)
+        {
+            self.save_profile();
+            self.publish()?;
         }
         let battle = self
             .actors
@@ -1339,6 +1353,7 @@ impl Desktop {
                 self.profile.options = storage::defaults();
                 self.profile.options["menuHintDismissed"] = hint;
                 for actor in &mut self.actors {
+                    actor.prompt_response = PromptResponse::default();
                     actor.options(&self.profile.options);
                 }
             }
@@ -1459,6 +1474,13 @@ impl Desktop {
                     gui.send(&json!({"type":"agent_result","detail":detail}))?;
                 }
             }
+            "prompt_submit" => {
+                self.profile.options["promptSubmit"] =
+                    json!(notifications::PromptSubmit::from_value(&cmd["value"]));
+                if let Some(actor) = self.actors.first_mut() {
+                    actor.prompt_response = PromptResponse::default();
+                }
+            }
             "bubble_settings" => {
                 for (key, max) in [
                     ("bubbleOpacity", 100),
@@ -1503,6 +1525,7 @@ impl Desktop {
                 .iter_mut()
                 .find(|actor| actor.id == self.profile.selected)
             {
+                actor.prompt_response = PromptResponse::default();
                 actor.playback.set_mode(mode);
             }
         } else if let Some(previous) = self.profile.options.get(key) {
@@ -1596,6 +1619,9 @@ impl Desktop {
                 if matches!(action, Event::Click) && actor.playback.mode() == Mode::Battle {
                     actor.motion.battle_click(cursor, &mut actor.playback);
                 } else {
+                    if matches!(action, Event::CycleMode) {
+                        actor.prompt_response = PromptResponse::default();
+                    }
                     actor.playback.event(action);
                 }
             }

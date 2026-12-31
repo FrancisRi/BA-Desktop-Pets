@@ -91,7 +91,10 @@ impl Profile {
         let stored = std::mem::replace(&mut self.options, defaults());
         if let Some(values) = stored.as_object() {
             for (key, value) in values {
-                if self
+                if key == "promptSubmit" {
+                    self.options[key] =
+                        json!(super::notifications::PromptSubmit::from_value(value));
+                } else if self
                     .options
                     .get(key)
                     .is_some_and(|default| same_type(default, value))
@@ -656,6 +659,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn prompt_settings_survive_reload_and_legacy_profiles_keep_the_default() {
+        let mut profile = Profile::default();
+        let configured =
+            json!({"actions":["bubble","mode"],"mode":"battle","animation":"ex","text":"收到！"});
+        profile.options["promptSubmit"] = configured.clone();
+        let mut restored: Profile = serde_json::from_slice(&profile.encode(None).unwrap()).unwrap();
+        restored.fill_defaults();
+        assert_eq!(restored.options["promptSubmit"], configured);
+        for action in ["bubble", "animation", "mode"] {
+            restored.options = json!({"promptSubmit":{"action":action,"text":"收到！","mode":"battle","animation":"ex"}});
+            restored.fill_defaults();
+            let mut expected = configured.clone();
+            expected["actions"] = json!([action]);
+            assert_eq!(restored.options["promptSubmit"], expected);
+        }
+        restored.options = json!({"promptSubmit":{"actions":[],"action":"bubble"}});
+        restored.fill_defaults();
+        assert_eq!(restored.options["promptSubmit"]["actions"], json!([]));
+        for options in [
+            json!({}),
+            json!({"promptSubmit":{"text":"   "}}),
+            json!({"promptSubmit":{"action":"unknown"}}),
+        ] {
+            restored.options = options;
+            restored.fill_defaults();
+            assert_eq!(restored.options["promptSubmit"], defaults()["promptSubmit"]);
+        }
+    }
+
+    #[test]
     fn moving_a_portable_library_keeps_existing_character_records() -> io::Result<()> {
         let fixture = std::env::temp_dir().join(format!("ba-pets-portable-{}", std::process::id()));
         let old = fixture.join("old");
@@ -889,5 +922,6 @@ pub fn defaults() -> Value {
         "followNear":1, "followFar":5, "moveInterval":10, "moveBodies":5,
         "skillProbability":1, "keyboardIdle":10, "clickProbability":50,
         "walkTimeJitter":50, "walkDistanceJitter":50, "outlineMode":2,"outlineWidth":60,
+        "promptSubmit":super::notifications::PromptSubmit::default(),
         "bubbleOpacity":88,"bubbleBlur":8,"bubbleIdleSeconds":0,"menuHintDismissed":false})
 }

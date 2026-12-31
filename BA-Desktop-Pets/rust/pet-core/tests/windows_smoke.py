@@ -305,6 +305,87 @@ def main(binary):
             wait_for(lambda: bubble('从分页会话接入的中间消息。'), limit=10)
             codex_send('Stop', dict(event, last_assistant_message='最终回复。'))
             wait_for(lambda: bubble('最终回复。'), limit=10)
+
+            def configure_submit(script, summary, **expected):
+                automation(window, """
+                    function Toggle-Response([string]$Name) {
+                        $box = Find-Control $Name ([Windows.Automation.ControlType]::CheckBox)
+                        $box.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+                    }
+                    function Choose-Response([string]$Name) {
+                        $radio = Find-Control $Name ([Windows.Automation.ControlType]::RadioButton)
+                        $radio.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                    }
+                    $edit = Find-Control '提示词提交行为' ([Windows.Automation.ControlType]::Button)
+                    $list = $edit.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+                    if ($list.Current.ExpandCollapseState.ToString() -ne 'Collapsed') { throw 'Expected a collapsed list' }
+                    $list.Expand()
+                """ + script + """
+                    $list.Collapse()
+                    Start-Sleep -Milliseconds 300
+                    if ($list.Current.ExpandCollapseState.ToString() -ne 'Collapsed') { throw 'List is still open' }
+                    $detail = $edit.Current.HelpText
+                """ + f"""
+                    foreach ($part in @({','.join(repr(part) for part in summary)})) {{
+                        if (!$detail.Contains($part)) {{ throw "Missing $part in summary $detail" }}
+                    }}
+                """)
+                def saved():
+                    option = json.loads(profile.read_text(encoding='utf-8'))['options']['promptSubmit']
+                    return option if all(option.get(key) == value for key, value in expected.items()) else None
+                return wait_for(saved)
+
+            custom = configure_submit("""
+                $text = Find-Control '气泡文字' ([Windows.Automation.ControlType]::Edit)
+                $text.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('马上开始！')
+            """, ['气泡「马上开始！」'], actions=['bubble'], text='马上开始！')
+            send(['--agent-hook', 'cursor'], {'hook_event_name': 'beforeSubmitPrompt'})
+            wait_for(lambda: bubble('Cursor · 马上开始！'))
+            animation = configure_submit("""
+                Toggle-Response '显示气泡'
+                Toggle-Response '播放一次动画'
+                Choose-Response 'EX'
+            """, ['播放 EX'], actions=['animation'])
+            assert animation['animation'] == 'ex' and animation['text'] == custom['text']
+            event['turn_id'] = str(uuid.uuid4())
+            codex_send('UserPromptSubmit', event)
+            time.sleep(.65)
+            assert bubble('Cursor · 马上开始！') and mode('battle')
+            progress['payload']['internal_chat_message_metadata_passthrough']['turn_id'] = event['turn_id']
+            progress['payload']['content'][0]['text'] = '动画后的进度。'
+            with new_page.open('a', encoding='utf-8') as page:
+                page.write(json.dumps(progress, ensure_ascii=False) + '\n')
+            wait_for(lambda: bubble('动画后的进度。'), limit=10)
+            codex_send('Stop', dict(event, last_assistant_message='动画后的回复。'))
+            wait_for(lambda: bubble('动画后的回复。'), limit=10)
+            change = configure_submit("""
+                Toggle-Response '切换模式'
+                Choose-Response '列队'
+            """, ['切换到列队', '播放 EX'], actions=['animation', 'mode'])
+            assert change == dict(animation, actions=['animation', 'mode'], mode='formation')
+            send(['--agent-hook', 'claude-code'], {'hook_event_name': 'UserPromptSubmit'})
+            wait_for(lambda: mode('formation'))
+            time.sleep(.6)
+            assert bubble('动画后的回复。')
+            muted = configure_submit("""
+                Toggle-Response '播放一次动画'
+                Toggle-Response '切换模式'
+            """, ['提交时不响应'], actions=[])
+            assert muted == dict(change, actions=[])
+            send(['--agent-hook', 'cursor'], {'hook_event_name': 'beforeSubmitPrompt'})
+            time.sleep(.6)
+            assert bubble('动画后的回复。')
+            combined = configure_submit("""
+                Toggle-Response '显示气泡'
+                Toggle-Response '播放一次动画'
+                Toggle-Response '切换模式'
+                Choose-Response '咖啡厅'
+                Choose-Response '摸头'
+            """, ['气泡「马上开始！」', '切换到咖啡厅', '播放摸头'],
+                actions=['bubble', 'animation', 'mode'], mode='cafe', animation='headpat')
+            assert combined['text'] == custom['text']
+            send(['--agent-hook', 'claude-code'], {'hook_event_name': 'UserPromptSubmit'})
+            wait_for(lambda: bubble('Claude Code · 马上开始！') and mode('cafe'))
             wait_for(lambda: (data / 'logs/pet.log').exists()
                      and 'PERF scene' in (data / 'logs/pet.log').read_text(encoding='utf-8'), limit=8)
             automation(window, """
@@ -328,6 +409,7 @@ def main(binary):
                 $null = Model-Check 'MigrationPet' 'Off'
             """)
             assert not surface() and not startup_hint() and active(False)
+            assert json.loads(profile.read_text(encoding='utf-8'))['options']['promptSubmit'] == combined
             empty_tray = tray_menu(owner)
             automation(empty_tray, "$null = Find-Control '没有活动模型'\nClick '退出桌宠'")
             assert pet.wait(timeout=10) == 0

@@ -37,6 +37,7 @@ pub enum Action {
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
     Click,
+    HeadPat,
     Skill,
     AutoSkill,
     CycleMode,
@@ -441,8 +442,12 @@ impl Playback {
                     self.set_mode(mode);
                 }
             }
-            Event::Skill if self.action != Action::Lift => {
-                if self.play_named(Action::Skill, &["Manual_Exs"], false) {
+            Event::HeadPat | Event::Skill if self.action != Action::Lift => {
+                let started = match event {
+                    Event::HeadPat => self.react(),
+                    _ => self.play_named(Action::Skill, &["Manual_Exs"], false),
+                };
+                if started {
                     self.suspended = None;
                     self.cafe_click_pending = false;
                     self.attack_queued = false;
@@ -455,6 +460,7 @@ impl Playback {
                     && !matches!(
                         self.action,
                         Action::Lift
+                            | Action::React
                             | Action::Skill
                             | Action::Jump
                             | Action::Reload

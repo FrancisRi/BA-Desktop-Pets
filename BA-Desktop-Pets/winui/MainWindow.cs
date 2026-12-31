@@ -27,6 +27,7 @@ internal sealed class MainWindow : NativeWindow
     private readonly TextBlock sampling = Controls.Text("", 12);
     private readonly TextBlock modelPath = Controls.Text("", 12);
     private readonly TextBlock hookStatus = Controls.Text("选择 Agent，写入当前用户的 Hook 配置。", 12);
+    private PromptSubmitEditor? promptSubmit;
     private readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly ProgressBar progress = new() { Visibility = Visibility.Collapsed };
     private readonly ToggleSwitch startup = new() { OnContent = "", OffContent = "" };
@@ -188,6 +189,13 @@ internal sealed class MainWindow : NativeWindow
             Controls.Button("连接 Cursor", () => app.Send(new { type = "connect_agent", agent = "cursor" })),
             Controls.Button("复制通用命令", () => app.Send(new { type = "copy_agent_command" }))));
         content.Children.Add(hookStatus);
+        promptSubmit = new PromptSubmitEditor(app);
+        content.Children.Add(promptSubmit.View);
+        content.SizeChanged += (_, args) =>
+        {
+            double width = Math.Clamp(args.NewSize.Width - 230, 72, 260);
+            opacity.Width = blur.Width = idleTime.Width = width;
+        };
         content.Children.Add(Controls.Card("不透明度", "", Controls.Row(opacity, opacityLabel)));
         content.Children.Add(Controls.Card("背景模糊", "", Controls.Row(blur, blurLabel)));
         content.Children.Add(Controls.Card("空闲停留时间", "没有新消息时的显示时长；0 为自动（5–11 秒）", Controls.Row(idleTime, idleTimeLabel)));
@@ -238,6 +246,7 @@ internal sealed class MainWindow : NativeWindow
         else if (current == SettingsPage.Agent)
         {
             var value = state.Property("value");
+            promptSubmit?.Apply(value.Property("promptSubmit"));
             opacity.Value = value.Integer("bubbleOpacity", 88);
             blur.Value = value.Integer("bubbleBlur", 8);
             idleTime.Value = value.Integer("bubbleIdleSeconds", 0);
