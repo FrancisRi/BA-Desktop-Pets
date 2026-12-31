@@ -2,6 +2,7 @@ mod autostart;
 mod behavior;
 mod boundary;
 mod bubble_glass;
+mod bubble_motion;
 mod bubble_text;
 mod codex;
 mod composition;
@@ -280,7 +281,7 @@ struct Actor {
     surface: platform::Surface,
     gaze_height: Option<f32>,
     presented: u64,
-    bubble_bounds: Option<WorkArea>,
+    bubble_target: Option<bubble_motion::Target>,
     placement: boundary::PresentationPlacement,
     surface_crop: Option<frame::SurfaceCrop>,
     behavior: Option<behavior::Behavior>,
@@ -324,7 +325,7 @@ impl Actor {
             surface,
             compositor,
             presented: 0,
-            bubble_bounds: None,
+            bubble_target: None,
             placement: boundary::PresentationPlacement::default(),
             surface_crop: None,
             behavior,
@@ -504,10 +505,6 @@ impl Actor {
                     let travel = (packed_origin.y + max.y - screen_top + 20.0).max(0.0);
                     placement.shift.y -= request.retreat * request.retreat * travel;
                 }
-                self.bubble_bounds = Some(WorkArea {
-                    min: placement.map(body.min, anchor),
-                    max: placement.map(body.max, anchor),
-                });
                 let image_origin = placement.map(origin, anchor) - anchor;
                 let min = min + region.origin.as_vec2();
                 let max = max + region.origin.as_vec2();
@@ -583,9 +580,19 @@ impl Actor {
                         },
                     )?;
                 }
+                // Match the frame actually presented, not the next simulation step.
+                self.bubble_target = Some(bubble_motion::Target {
+                    window: self.surface.window.0 as usize,
+                    side: request.side,
+                    anchor,
+                    bounds: WorkArea {
+                        min: placement.map(body.min, anchor),
+                        max: placement.map(body.max, anchor),
+                    },
+                });
                 self.presented += 1;
             } else {
-                self.bubble_bounds = None;
+                self.bubble_target = None;
                 self.surface.hide();
             }
             self.frames.recycle(pixels);
@@ -938,7 +945,7 @@ impl Desktop {
                 .find(|row| row.id == actor.id)?;
             Some((
                 row.name.as_str(),
-                actor.bubble_bounds?,
+                actor.bubble_target?,
                 actor.surface.scale(),
             ))
         });
@@ -978,10 +985,10 @@ impl Desktop {
             self.hint = None;
             return Ok(());
         };
-        if let Some(bounds) = actor.bubble_bounds {
+        if let Some(target) = actor.bubble_target {
             hint::MenuHint::show(
                 &mut self.hint,
-                bounds,
+                target.bounds,
                 &self.areas,
                 actor.surface.scale(),
                 self.bubbles.theme(),

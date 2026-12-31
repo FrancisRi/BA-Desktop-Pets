@@ -1,5 +1,6 @@
 use super::{
     bubble_glass::{Contrast, Glass},
+    bubble_motion::{Follow, Target},
     bubble_text::{Mask, Text},
     codex::{self, Codex, Link},
     platform::{self, Surface},
@@ -339,6 +340,7 @@ pub struct Bubbles {
     glass: Glass,
     contrast: Contrast,
     position: Option<Vec2>,
+    follow: Option<Follow>,
     ink: [[u8; 3]; 2],
     theme: Option<(Instant, Theme)>,
     codex: Codex,
@@ -439,7 +441,7 @@ impl Bubbles {
 
     pub fn paint(
         &mut self,
-        actor: Option<(&str, WorkArea, f32)>,
+        actor: Option<(&str, Target, f32)>,
         areas: &[WorkArea],
         opacity: u8,
         blur: u8,
@@ -464,6 +466,7 @@ impl Bubbles {
             self.appearance = None;
             self.glass.hide();
             self.position = None;
+            self.follow = None;
             self.contrast = Contrast::default();
             return Ok(());
         };
@@ -487,16 +490,11 @@ impl Bubbles {
             }
             self.glass.hide();
             self.position = None;
+            self.follow = None;
             self.contrast = Contrast::default();
             return Ok(());
         };
-        let center = Vec2::new((model.min.x + model.max.x) * 0.5, model.min.y);
-        let area = areas.iter().min_by(|left, right| {
-            center
-                .clamp(left.min, left.max)
-                .distance_squared(center)
-                .total_cmp(&center.clamp(right.min, right.max).distance_squared(center))
-        });
+        let area = super::nearest_work_area(areas, model.anchor);
         let width = (320.0 * scale)
             .round()
             .min(area.map_or(f32::MAX, |area| area.max.x - area.min.x))
@@ -541,18 +539,14 @@ impl Bubbles {
             .expect("the active bubble has a layout")
             .5;
         let height = layout.height;
-        let gap = (8.0 * scale).round();
-        let mut position = center - Vec2::new(width as f32 * 0.5, height as f32 + gap);
-        if let Some(area) = area {
-            if position.y < area.min.y && model.max.y + gap + height as f32 <= area.max.y {
-                position.y = model.max.y + gap;
-            }
-            position = position.clamp(
-                area.min,
-                (area.max - Vec2::new(width as f32, height as f32)).max(area.min),
-            );
-        }
-        position = position.round();
+        let position = Follow::position(
+            &mut self.follow,
+            model,
+            Vec2::new(width as f32, height as f32),
+            area,
+            scale,
+            Instant::now(),
+        );
         if self.surface.is_none() {
             let surface = Surface::new("BA Desktop Pets · Rust Agent")?;
             surface.set_click_through();
